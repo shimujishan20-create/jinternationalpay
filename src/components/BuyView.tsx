@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, CheckCircle2, ClipboardList, Clock, Copy } from 'lucide-react';
 import { motion } from 'motion/react';
-import { USDT_OFFERS } from '../data/catalog';
+import { ORDER_RANGES, USDT_OFFERS } from '../data/catalog';
 import { getT } from '../i18n';
 import { ApiError } from '../services/apiClient';
 import {
@@ -71,13 +71,19 @@ export function BuyView({
   const bn = lang === 'bn';
   const [category, setCategory] = useState<OrderCategory>('usdt_task');
 
+  const [selectedRange, setSelectedRange] = useState<string>('all');
+
   const sourceOffers = offers.length > 0 ? offers : USDT_OFFERS;
   const taskOffers = useMemo(
     () =>
       sourceOffers
-        .filter((o) => o.category === 'usdt_task')
+        .filter(
+          (o) =>
+            o.category === 'usdt_task' &&
+            (selectedRange === 'all' || o.rangeKey === selectedRange)
+        )
         .sort((a, b) => a.amount - b.amount),
-    [sourceOffers]
+    [sourceOffers, selectedRange]
   );
 
   // Deposit/Recharge state inside the Buy -> USDT tab
@@ -287,15 +293,48 @@ export function BuyView({
       )}
 
       {/* TAB 1: USDT TASK OFFER CARDS */}
-      {category === 'usdt_task' &&
-        (taskOffers.length === 0 ? (
-          <div className="iep-glass-card rounded-[24px] p-10 text-center text-sm text-[#4B645C]">
-            {bn
-              ? 'এই বিভাগে বর্তমানে কোনো সক্রিয় প্যাকেজ নেই।'
-              : 'No active packages in this category right now.'}
+      {category === 'usdt_task' && (
+        <div className="space-y-3.5">
+          {/* Range Filter Pills */}
+          <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
+            <button
+              type="button"
+              onClick={() => setSelectedRange('all')}
+              className={`min-h-[38px] px-4 rounded-xl text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
+                selectedRange === 'all'
+                  ? 'bg-[#064C3F] text-white shadow-xs'
+                  : 'bg-white/90 text-[#233E36] hover:bg-white border border-[#DCEAE4]'
+              }`}
+            >
+              {bn ? 'সকল রেঞ্জ' : 'All Ranges'}
+            </button>
+            {ORDER_RANGES.map((r) => {
+              const active = selectedRange === r.key;
+              return (
+                <button
+                  key={r.key}
+                  type="button"
+                  onClick={() => setSelectedRange(r.key)}
+                  className={`min-h-[38px] px-4 rounded-xl text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
+                    active
+                      ? 'bg-[#064C3F] text-white shadow-xs'
+                      : 'bg-white/90 text-[#233E36] hover:bg-white border border-[#DCEAE4]'
+                  }`}
+                >
+                  {r.label}
+                </button>
+              );
+            })}
           </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+
+          {taskOffers.length === 0 ? (
+            <div className="iep-glass-card rounded-[24px] p-10 text-center text-sm text-[#4B645C]">
+              {bn
+                ? 'এই রেঞ্জে বর্তমানে কোনো সক্রিয় প্যাকেজ নেই।'
+                : 'No active packages in this range right now.'}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
             {taskOffers.map((offer, idx) => (
               <motion.article
                 key={`usdt_task-${offer.id}`}
@@ -352,7 +391,9 @@ export function BuyView({
               </motion.article>
             ))}
           </div>
-        ))}
+        )}
+      </div>
+      )}
 
       {/* TAB 2: USDT RECHARGE / DEPOSIT CALCULATOR VIEW */}
       {category === 'usdt' && (

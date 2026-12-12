@@ -1043,7 +1043,7 @@ export function ActionModals({
         );
       })()}
 
-      {/* DEPOSIT MODAL: CLASSIC DEPOSIT + USDT PLANS */}
+      {/* DEPOSIT MODAL: MANUAL DEPOSIT ONLY */}
       {sheet?.type === 'deposit' && (() => {
         const activeDepCh = getChannelInfo(depProvider);
         const depAddr = activeDepCh?.accountAddress || platformConfig.channels[depProvider] || '';
@@ -1071,298 +1071,158 @@ export function ActionModals({
               })
             : '0.00';
 
-        const sourceOffers = offers.length > 0 ? offers : USDT_OFFERS;
-        const usdtPlanOffers = sourceOffers
-          .filter((o) => o.category === 'usdt')
-          .sort((a, b) => a.amount - b.amount);
-        const unpaidRemainingMs = unpaidOrder?.expiresAt
-          ? unpaidOrder.expiresAt.toMillis() - nowMs
-          : 0;
-
         return (
           <div className="space-y-4">
-            {/* Sub-tab Switcher: Manual Deposit | USDT Plans */}
-            <div className="grid grid-cols-2 gap-1.5 rounded-2xl bg-[#EFF6F3] p-1.5">
+            <div>
+              <p className="text-xs font-semibold text-[#415750] mb-2">{t.selectMethod}</p>
+              <div className="flex flex-wrap gap-2">
+                {depositChannels.map((ch) => (
+                  <button
+                    key={ch.id}
+                    type="button"
+                    onClick={() => {
+                      setDepProvider(ch.name);
+                      setDepErr('');
+                    }}
+                    className={`min-h-[38px] rounded-xl px-3 text-xs font-bold cursor-pointer ${
+                      depProvider === ch.name
+                        ? 'bg-[#0B6B53] text-white'
+                        : 'bg-[#ECF5F1] text-[#10231D]'
+                    }`}
+                  >
+                    {ch.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Selected Channel Receiver Strip */}
+            <div className="flex items-center justify-between gap-3 rounded-2xl bg-[#ECF5F1] p-3.5">
+              <div className="min-w-0">
+                <p className="text-[11px] font-medium text-[#5A6E67]">
+                  {depProvider} · Min {formatUsd(channelMin)} USD
+                </p>
+                <p className="text-sm font-bold text-[#10231D] break-all tabular-nums mt-0.5">
+                  {depAddr}
+                </p>
+                {activeDepCh?.instruction && (
+                  <p className="text-[11px] text-[#5A6E67] mt-1">{activeDepCh.instruction}</p>
+                )}
+              </div>
               <button
                 type="button"
-                onClick={() => setDepMode('manual')}
-                className={`min-h-[40px] rounded-xl text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
-                  depMode === 'manual'
-                    ? 'bg-[#0B6B53] text-white shadow-xs'
-                    : 'text-[#314B43] hover:text-[#0B6B53]'
-                }`}
+                onClick={() => onCopyText(depAddr)}
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-[#0B6B53] shadow-xs cursor-pointer"
+                aria-label="Copy channel"
               >
-                {t.classicDepositTab}
-              </button>
-              <button
-                type="button"
-                onClick={() => setDepMode('plans')}
-                className={`min-h-[40px] rounded-xl text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
-                  depMode === 'plans'
-                    ? 'bg-[#0B6B53] text-white shadow-xs'
-                    : 'text-[#314B43] hover:text-[#0B6B53]'
-                }`}
-              >
-                {t.usdtPlansTab}
-                {usdtPlanOffers.length > 0 ? ` (${usdtPlanOffers.length})` : ''}
+                <Copy className="h-4 w-4" />
               </button>
             </div>
 
-            {depMode === 'manual' ? (
-              <div className="space-y-4">
-                <div>
-                  <p className="text-xs font-semibold text-[#415750] mb-2">{t.selectMethod}</p>
-                  <div className="flex flex-wrap gap-2">
-                    {depositChannels.map((ch) => (
-                      <button
-                        key={ch.id}
-                        type="button"
-                        onClick={() => {
-                          setDepProvider(ch.name);
-                          setDepErr('');
-                        }}
-                        className={`min-h-[38px] rounded-xl px-3 text-xs font-bold cursor-pointer ${
-                          depProvider === ch.name
-                            ? 'bg-[#0B6B53] text-white'
-                            : 'bg-[#ECF5F1] text-[#10231D]'
-                        }`}
-                      >
-                        {ch.name}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+            <div>
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <label htmlFor="dep-amount" className="text-xs font-semibold text-[#415750]">
+                  {t.amountUsd}
+                </label>
+                <span className="text-[11px] font-medium text-[#647972] tabular-nums">
+                  {t.limitLabel} {formatUsd(channelMin)} – {VALIDATION_LIMITS.maxAmount} USD
+                </span>
+              </div>
+              <input
+                id="dep-amount"
+                type="number"
+                min={channelMin}
+                max={VALIDATION_LIMITS.maxAmount}
+                step="0.5"
+                value={depAmount}
+                onChange={(e) => {
+                  setDepAmount(e.target.value);
+                  setDepErr('');
+                }}
+                placeholder="10"
+                className="w-full min-h-[48px] rounded-xl bg-[#F3F7F5] px-4 font-display text-base font-bold text-[#10231D] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0B6B53]/30"
+              />
 
-                {/* Selected Channel Receiver Strip */}
-                <div className="flex items-center justify-between gap-3 rounded-2xl bg-[#ECF5F1] p-3.5">
+              {/* Live Bangla (BDT) & Bonus Calculation Preview */}
+              <div className="mt-2.5 rounded-xl border border-[#DCEEE6] bg-[#F4FAF7] px-3.5 py-2.5 space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-xs">
                   <div className="min-w-0">
-                    <p className="text-[11px] font-medium text-[#5A6E67]">
-                      {depProvider} · Min {formatUsd(channelMin)} USD
+                    <p className="font-semibold text-[#415750]">{t.approxRateLabel}</p>
+                    <p className="text-[10px] text-[#647972] tabular-nums">
+                      1 USD = {formatUsd(effectiveCalcRate)} BDT
+                      {configuredRate <= 0 ? ` (${t.standardRateNote})` : ''}
                     </p>
-                    <p className="text-sm font-bold text-[#10231D] break-all tabular-nums mt-0.5">
-                      {depAddr}
-                    </p>
-                    {activeDepCh?.instruction && (
-                      <p className="text-[11px] text-[#5A6E67] mt-1">{activeDepCh.instruction}</p>
-                    )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onCopyText(depAddr)}
-                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-[#0B6B53] shadow-xs cursor-pointer"
-                    aria-label="Copy channel"
-                  >
-                    <Copy className="h-4 w-4" />
-                  </button>
+                  <span className="font-display text-sm font-extrabold text-[#0B6B53] tabular-nums shrink-0">
+                    ৳ {formatBdtVal(depositBdt)} BDT
+                  </span>
                 </div>
-
-                <div>
-                  <div className="flex items-center justify-between gap-2 mb-1.5">
-                    <label htmlFor="dep-amount" className="text-xs font-semibold text-[#415750]">
-                      {t.amountUsd}
-                    </label>
-                    <span className="text-[11px] font-medium text-[#647972] tabular-nums">
-                      {t.limitLabel} {formatUsd(channelMin)} – {VALIDATION_LIMITS.maxAmount} USD
+                {bonusRate > 0 && (
+                  <div className="flex items-center justify-between gap-2 border-t border-[#E1EFE9] pt-1.5 text-[11px] tabular-nums">
+                    <span className="text-[#5A6E67]">
+                      {t.bonusRateLabel} {formatUsd(bonusRate)}% (+{formatUsd(bonusPreview)} USD)
+                    </span>
+                    <span className="font-bold text-[#0B6B53]">
+                      {formatUsd(totalReceive)} USD (৳ {formatBdtVal(totalReceiveBdt)} BDT)
                     </span>
                   </div>
-                  <input
-                    id="dep-amount"
-                    type="number"
-                    min={channelMin}
-                    max={VALIDATION_LIMITS.maxAmount}
-                    step="0.5"
-                    value={depAmount}
-                    onChange={(e) => {
-                      setDepAmount(e.target.value);
-                      setDepErr('');
-                    }}
-                    placeholder="10"
-                    className="w-full min-h-[48px] rounded-xl bg-[#F3F7F5] px-4 font-display text-base font-bold text-[#10231D] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0B6B53]/30"
-                  />
-
-                  {/* Live Bangla (BDT) & Bonus Calculation Preview */}
-                  <div className="mt-2.5 rounded-xl border border-[#DCEEE6] bg-[#F4FAF7] px-3.5 py-2.5 space-y-1.5">
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <div className="min-w-0">
-                        <p className="font-semibold text-[#415750]">{t.approxRateLabel}</p>
-                        <p className="text-[10px] text-[#647972] tabular-nums">
-                          1 USD = {formatUsd(effectiveCalcRate)} BDT
-                          {configuredRate <= 0 ? ` (${t.standardRateNote})` : ''}
-                        </p>
-                      </div>
-                      <span className="font-display text-sm font-extrabold text-[#0B6B53] tabular-nums shrink-0">
-                        ৳ {formatBdtVal(depositBdt)} BDT
-                      </span>
-                    </div>
-                    {bonusRate > 0 && (
-                      <div className="flex items-center justify-between gap-2 border-t border-[#E1EFE9] pt-1.5 text-[11px] tabular-nums">
-                        <span className="text-[#5A6E67]">
-                          {t.bonusRateLabel} {formatUsd(bonusRate)}% (+{formatUsd(bonusPreview)} USD)
-                        </span>
-                        <span className="font-bold text-[#0B6B53]">
-                          {formatUsd(totalReceive)} USD (৳ {formatBdtVal(totalReceiveBdt)} BDT)
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                <div>
-                  <label htmlFor="dep-sender" className="block text-xs font-semibold text-[#415750] mb-1.5">
-                    {t.senderNumberLabel}
-                  </label>
-                  <input
-                    id="dep-sender"
-                    type="text"
-                    maxLength={VALIDATION_LIMITS.senderAccountMax}
-                    value={depSender}
-                    onChange={(e) => {
-                      setDepSender(e.target.value);
-                      setDepErr('');
-                    }}
-                    placeholder={t.senderNumberPlaceholder}
-                    className="w-full min-h-[46px] rounded-xl bg-[#F3F7F5] px-4 text-sm text-[#10231D] placeholder:text-[#869A93] focus:outline-none focus:ring-2 focus:ring-[#0B6B53]/30"
-                  />
-                </div>
-
-                <div>
-                  <label htmlFor="dep-ref" className="block text-xs font-semibold text-[#415750] mb-1.5">
-                    {t.referenceLabel}
-                  </label>
-                  <input
-                    id="dep-ref"
-                    type="text"
-                    maxLength={VALIDATION_LIMITS.referenceMax}
-                    value={depRef}
-                    onChange={(e) => {
-                      setDepRef(e.target.value);
-                      setDepErr('');
-                    }}
-                    placeholder={t.referencePlaceholder}
-                    className="w-full min-h-[46px] rounded-xl bg-[#F3F7F5] px-4 text-sm text-[#10231D] placeholder:text-[#869A93] focus:outline-none focus:ring-2 focus:ring-[#0B6B53]/30"
-                  />
-                </div>
-
-                {depErr && (
-                  <p className="flex items-center gap-1.5 rounded-xl bg-[#FEF2F2] px-3 py-2 text-xs font-semibold text-[#B42318]">
-                    <AlertCircle className="h-4 w-4 shrink-0" />
-                    <span>{depErr}</span>
-                  </p>
-                )}
-
-                <p className="text-[11px] text-[#5A6E67] leading-relaxed">{t.depositPendingNote}</p>
-
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleDepositSubmit()}
-                  className="w-full min-h-[50px] rounded-xl bg-[#0B6B53] hover:bg-[#085743] disabled:opacity-60 text-white text-sm font-bold cursor-pointer"
-                >
-                  {t.submitDeposit}
-                </button>
-
-                {usdtPlanOffers.length > 0 && (
-                  <div className="flex items-center justify-between gap-2 rounded-2xl bg-[#F4FAF7] border border-[#DCEEE6] px-3.5 py-2.5">
-                    <span className="text-xs font-semibold text-[#355248]">{t.buyPlanTeaser}</span>
-                    <button
-                      type="button"
-                      onClick={() => setDepMode('plans')}
-                      className="min-h-[34px] rounded-xl bg-white border border-[#CBE4D8] px-3 text-xs font-bold text-[#0B6B53] hover:bg-[#E8F6F0] whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      {t.viewUsdtPlansBtn}
-                    </button>
-                  </div>
                 )}
               </div>
-            ) : (
-              <div className="space-y-3">
-                {unpaidOrder && (
-                  <div className="flex items-center justify-between gap-3 rounded-2xl bg-[#FFF6DF] border border-[#F0D38A] px-3.5 py-2.5">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Clock className="h-4 w-4 shrink-0 text-[#A36204]" />
-                      <p className="text-xs font-bold text-[#523302] truncate tabular-nums">
-                        {formatUsd(unpaidOrder.amount)} USDT · {t.timeRemaining}{' '}
-                        {formatCountdown(unpaidRemainingMs)}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => onOpenSheet({ type: 'order_payment', order: unpaidOrder })}
-                      className="min-h-[34px] rounded-xl bg-[#064C3F] px-3 text-xs font-bold text-white whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      {t.resumePayment}
-                    </button>
-                  </div>
-                )}
+            </div>
 
-                {usdtPlanOffers.length === 0 ? (
-                  <div className="rounded-2xl bg-[#F5F9F7] px-4 py-8 text-center text-xs text-[#5A6E67]">
-                    {bn
-                      ? 'বর্তমানে কোনো সক্রিয় USDT প্ল্যান নেই।'
-                      : 'No active USDT plans right now.'}
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    {usdtPlanOffers.map((offer) => (
-                      <article
-                        key={`deposit-plan-${offer.id}`}
-                        className="rounded-2xl border border-[#DCEAE4] bg-[#F7FBF9] p-4 space-y-3"
-                      >
-                        <div className="flex items-center justify-between gap-3">
-                          <div className="flex items-center gap-3 min-w-0">
-                            <ExchangeBadge provider={offer.provider} />
-                            <div className="min-w-0">
-                              <h4 className="font-display text-base font-extrabold text-[#0B221D] tabular-nums">
-                                {formatUsd(offer.amount)} USDT
-                              </h4>
-                              <p className="text-xs text-[#546E66] truncate">
-                                {offer.verifiedMerchant}
-                              </p>
-                            </div>
-                          </div>
-                          <span className="text-xs font-semibold text-[#4B645C] tabular-nums whitespace-nowrap shrink-0">
-                            {configuredRate > 0
-                              ? `≈ ${Math.round(offer.amount * configuredRate).toLocaleString()} BDT`
-                              : `${offer.settlementMins} ${t.minutes}`}
-                          </span>
-                        </div>
+            <div>
+              <label htmlFor="dep-sender" className="block text-xs font-semibold text-[#415750] mb-1.5">
+                {t.senderNumberLabel}
+              </label>
+              <input
+                id="dep-sender"
+                type="text"
+                maxLength={VALIDATION_LIMITS.senderAccountMax}
+                value={depSender}
+                onChange={(e) => {
+                  setDepSender(e.target.value);
+                  setDepErr('');
+                }}
+                placeholder={t.senderNumberPlaceholder}
+                className="w-full min-h-[46px] rounded-xl bg-[#F3F7F5] px-4 text-sm text-[#10231D] placeholder:text-[#869A93] focus:outline-none focus:ring-2 focus:ring-[#0B6B53]/30"
+              />
+            </div>
 
-                        <div className="flex items-center justify-between gap-3 border-t border-[#E3EFEA] pt-3">
-                          <div className="flex items-center gap-5">
-                            <div>
-                              <p className="font-display text-sm font-extrabold text-[#0C7C64] tabular-nums">
-                                +{formatUsd(offer.profit)} USDT
-                              </p>
-                              <p className="text-[11px] text-[#546E66]">{t.profitLabel}</p>
-                            </div>
-                            <div>
-                              <p className="font-display text-sm font-extrabold text-[#0B221D] tabular-nums">
-                                {formatUsd(offer.rewardRate)}%
-                              </p>
-                              <p className="text-[11px] text-[#546E66]">{t.rewardRateLabel}</p>
-                            </div>
-                          </div>
+            <div>
+              <label htmlFor="dep-ref" className="block text-xs font-semibold text-[#415750] mb-1.5">
+                {t.referenceLabel}
+              </label>
+              <input
+                id="dep-ref"
+                type="text"
+                maxLength={VALIDATION_LIMITS.referenceMax}
+                value={depRef}
+                onChange={(e) => {
+                  setDepRef(e.target.value);
+                  setDepErr('');
+                }}
+                placeholder={t.referencePlaceholder}
+                className="w-full min-h-[46px] rounded-xl bg-[#F3F7F5] px-4 text-sm text-[#10231D] placeholder:text-[#869A93] focus:outline-none focus:ring-2 focus:ring-[#0B6B53]/30"
+              />
+            </div>
 
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (onSelectOffer) {
-                                onSelectOffer(offer);
-                              } else {
-                                onOpenSheet({ type: 'confirm_order', offer });
-                              }
-                            }}
-                            className="min-h-[42px] rounded-xl bg-gradient-to-r from-[#064C3F] to-[#0D7D65] hover:from-[#043B31] hover:to-[#0A6A55] px-4 py-2 text-xs font-bold text-white whitespace-nowrap shrink-0 cursor-pointer"
-                          >
-                            {t.takeBuyOrder}
-                          </button>
-                        </div>
-                      </article>
-                    ))}
-                  </div>
-                )}
-              </div>
+            {depErr && (
+              <p className="flex items-center gap-1.5 rounded-xl bg-[#FEF2F2] px-3 py-2 text-xs font-semibold text-[#B42318]">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                <span>{depErr}</span>
+              </p>
             )}
+
+            <p className="text-[11px] text-[#5A6E67] leading-relaxed">{t.depositPendingNote}</p>
+
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleDepositSubmit()}
+              className="w-full min-h-[50px] rounded-xl bg-[#0B6B53] hover:bg-[#085743] disabled:opacity-60 text-white text-sm font-bold cursor-pointer"
+            >
+              {t.submitDeposit}
+            </button>
           </div>
         );
       })()}
@@ -1607,9 +1467,48 @@ export function ActionModals({
         </div>
       )}
 
-      {/* PAYMENT METHODS — BINANCE SUPPORTED SHOWCASE + SAVED METHODS */}
+      {/* PAYMENT METHODS & CONTACT POLICY */}
       {sheet?.type === 'payment_methods' && (
         <div className="space-y-5">
+          {/* Transparency & Operations Policy Card */}
+          <div className="rounded-2xl bg-[#EAF5F1] border border-[#BCE2D4] p-4 sm:p-5 space-y-3 text-[#0B221D]">
+            <h4 className="text-xs sm:text-sm font-extrabold text-[#064C3F]">
+              আমাদের স্বচ্ছতা ও পরিচালনা নীতিমালা:
+            </h4>
+            <p className="text-[11px] sm:text-xs leading-relaxed text-[#23443B]">
+              International Earning Pay সর্বদা শতভাগ সততা ও স্বচ্ছতার সাথে প্রতিটি লেনদেন সম্পন্ন করে। আমাদের প্রতিষ্ঠানটি আন্তর্জাতিকভাবে বাইনান্স (Binance) কর্তৃপক্ষ এবং বাংলাদেশের বিকাশ (bKash), নগদ (Nagad), রকেট (Rocket) ও ব্যাংক ট্রান্সফার ব্যবস্থার প্রচলিত নিয়মকানুন ও নির্দেশনা যথাযথভাবে অনুসরণ করে পরিচালিত হয়। তাই আপনারা কোনো ধরনের দুশ্চিন্তা ছাড়াই সম্পূর্ণ নিরাপদে আপনাদের লেনদেন সম্পন্ন করতে পারবেন।
+            </p>
+            <div className="space-y-1 text-[11px] sm:text-xs font-semibold text-[#1F3E35]">
+              <p className="font-extrabold text-[#064C3F]">🌟 আমাদের বিশেষত্বসমূহ:</p>
+              <p>⚡️ সর্বোচ্চ দ্রুততার সাথে পেমেন্ট কনফার্মেশন।</p>
+              <p>🔒 শতভাগ নিরাপদ, স্বচ্ছ ও নিয়মতান্ত্রিক লেনদেনের নিশ্চয়তা।</p>
+              <p>💳 বিকাশ, নগদ, রকেট এবং ব্যাংক ট্রান্সফারের সহজ সুবিধা।</p>
+              <p>🤝 সার্বক্ষণিক ও আন্তরিক কাস্টমার সাপোর্ট।</p>
+            </div>
+            <div className="rounded-xl bg-white border border-[#C5E5D8] p-3 space-y-1.5">
+              <p className="text-[11px] font-bold text-[#355248]">
+                📩 যেকোনো প্রয়োজনে বা লেনদেনের জন্য সরাসরি যোগাযোগ করুন:
+              </p>
+              <button
+                type="button"
+                onClick={() => onCopyText('@International_Earning_Pay')}
+                className="w-full flex items-center justify-between gap-2 rounded-lg bg-[#0B6B53] hover:bg-[#085743] px-3.5 py-2.5 text-xs font-bold text-white transition-colors cursor-pointer"
+              >
+                <span>Telegram Support: @International_Earning_Pay</span>
+                <Copy className="h-3.5 w-3.5 shrink-0" />
+              </button>
+            </div>
+            <div className="text-[11px] text-[#415750] leading-relaxed pt-1 border-t border-[#D3E8E0]">
+              <p>
+                আমাদের সাথে থাকার জন্য এবং আমাদের ওপর আস্থা রাখার জন্য আপনাদের সকলকে আবারও আন্তরিক ধন্যবাদ ও অভিনন্দন। আপনাদের সফলতা ও সমৃদ্ধি কামনা করছি।
+              </p>
+              <p className="mt-2 font-bold text-[#0B221D]">ধন্যবাদান্তে ও শুভেচ্ছান্তে,</p>
+              <p className="font-extrabold text-[#064C3F]">ক্যাপ্টেন ডিএম মোঃ হাবিবুর রহমান</p>
+              <p className="text-[10px] text-[#5A6E67]">Founder & CEO</p>
+              <p className="font-bold text-[#0B221D]">International Earning Pay</p>
+            </div>
+          </div>
+
           {/* Binance Supported Featured Card */}
           <div className="rounded-2xl bg-gradient-to-r from-[#0C211B] via-[#0B3C2F] to-[#125542] p-4 text-white shadow-md border border-[#F3BA2F]/35">
             <div className="flex items-center gap-3.5">

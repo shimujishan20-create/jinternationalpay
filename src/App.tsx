@@ -1447,22 +1447,25 @@ function EarningPayApp() {
               );
             })}
 
-            <div className="flex items-center justify-center">
+            <div className="relative flex flex-col items-center justify-center">
               <motion.button
                 type="button"
                 whileTap={{ scale: 0.9 }}
-                onClick={() => setSheet({ type: 'quick_hub' })}
-                aria-label={t.quickHubTitle}
-                className="-mt-6 rounded-full p-1 bg-white shadow-[0_10px_24px_rgba(6,76,63,0.3)] ring-2 ring-[#F4C553]/40 cursor-pointer"
+                onClick={() => guardActiveAccount(() => setSheet({ type: 'team' }))}
+                aria-label={t.referEarn}
+                className="-mt-7 flex flex-col items-center rounded-full p-1 bg-white shadow-[0_10px_24px_rgba(6,76,63,0.35)] ring-2 ring-[#F4C553]/50 cursor-pointer"
               >
                 <MuktaEmblem
-                  size={48}
+                  size={46}
                   shape="circle"
                   logoText={platformConfig.logoText}
                   logoUrl={platformConfig.logoUrl}
                   animated
                 />
               </motion.button>
+              <span className="absolute -bottom-3.5 text-[10px] font-extrabold text-[#064C3F] whitespace-nowrap bg-white/95 px-1.5 py-0.5 rounded-full shadow-xs border border-[#DCEEE6]">
+                {t.referEarn}
+              </span>
             </div>
 
             {(

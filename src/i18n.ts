@@ -269,6 +269,7 @@ export const translations = {
     ordersProgressLabel: 'সম্পন্ন অর্ডার শর্ত',
     requirementNotMetBtn: 'শর্ত পূরণ করুন',
     // MyTeam & VIP Invite
+    referEarn: 'রেফার ও আয়',
     myTeamTitle: 'আমন্ত্রণ শেয়ার করুন',
     vipWelcomeGift: 'VIP স্বাগত উপহার',
     giftWord: 'উপহার',
@@ -587,6 +588,7 @@ export const translations = {
     ordersProgressLabel: 'Completed orders',
     requirementNotMetBtn: 'Complete requirements',
     // MyTeam & VIP Invite
+    referEarn: 'Refer & Earn',
     myTeamTitle: 'Share Invitation',
     vipWelcomeGift: 'VIP Welcome Gift',
     giftWord: 'GIFT',
