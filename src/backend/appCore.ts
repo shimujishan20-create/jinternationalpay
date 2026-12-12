@@ -5,6 +5,7 @@ import {
   deriveRangeKey,
   getTodayIsoDate,
   isSafeHttpsUrl,
+  isSafeImageUrl,
   maskEmail,
   normalizePlatformConfig,
   roundMoney,
@@ -223,6 +224,32 @@ const SCHEMA_STATEMENTS: string[] = [
     kind TEXT NOT NULL DEFAULT 'info',
     created_at INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS rewards (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT 'promo',
+    reward_amount REAL NOT NULL DEFAULT 0,
+    bonus_percent REAL NOT NULL DEFAULT 0,
+    min_deposit_required REAL NOT NULL DEFAULT 0,
+    min_orders_required INTEGER NOT NULL DEFAULT 0,
+    frequency TEXT NOT NULL DEFAULT 'once',
+    badge_text TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS reward_claims (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    reward_id TEXT NOT NULL,
+    claimed_date TEXT NOT NULL,
+    amount REAL NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users (uid) ON DELETE CASCADE
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_reward_claims_user ON reward_claims (user_id, reward_id, claimed_date)`,
 ];
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -350,14 +377,7 @@ function generateShortCode(): string {
 }
 
 function validateStrongPassword(pw: string): boolean {
-  return (
-    typeof pw === 'string' &&
-    pw.length >= 8 &&
-    pw.length <= 32 &&
-    /[A-Z]/.test(pw) &&
-    /[a-z]/.test(pw) &&
-    /[0-9]/.test(pw)
-  );
+  return typeof pw === 'string' && pw.length >= 6 && pw.length <= 64;
 }
 
 function parseCookies(headers: Record<string, string | undefined>): Record<string, string> {
@@ -380,7 +400,21 @@ function parseCookies(headers: Record<string, string | undefined>): Record<strin
   return out;
 }
 
-function buildSetCookieHeader(name: string, token: string, maxAgeSec: number): string {
+function buildSetCookieHeader(
+  name: string,
+  token: string,
+  maxAgeSec: number,
+  secureCrossSite = true
+): string {
+  if (!secureCrossSite) {
+    return [
+      `${name}=${encodeURIComponent(token)}`,
+      'Path=/',
+      'HttpOnly',
+      `Max-Age=${maxAgeSec}`,
+      'SameSite=Lax',
+    ].join('; ');
+  }
   return [
     `${name}=${encodeURIComponent(token)}`,
     'Path=/',
@@ -557,6 +591,25 @@ function mapNotifRow(row: DbRow) {
   };
 }
 
+function mapRewardRow(row: DbRow) {
+  return {
+    id: String(row.id),
+    title: String(row.title),
+    description: String(row.description || ''),
+    category: String(row.category || 'promo'),
+    rewardAmount: roundMoney(Number(row.reward_amount || 0)),
+    bonusPercent: roundMoney(Number(row.bonus_percent || 0)),
+    minDepositRequired: roundMoney(Number(row.min_deposit_required || 0)),
+    minOrdersRequired: Math.max(0, Math.round(Number(row.min_orders_required || 0))),
+    frequency: row.frequency === 'daily' ? 'daily' : row.frequency === 'unlimited' ? 'unlimited' : 'once',
+    badgeText: String(row.badge_text || ''),
+    enabled: Boolean(row.enabled),
+    sortOrder: Number(row.sort_order || 0),
+    createdAtMs: Number(row.created_at),
+    updatedAtMs: Number(row.updated_at),
+  };
+}
+
 function sanitizeConfigInput(raw: Partial<PlatformConfig>): PlatformConfig {
   const normalized = normalizePlatformConfig(raw);
   const clampNum = (v: unknown, min: number, max: number, fallback: number) => {
@@ -570,7 +623,7 @@ function sanitizeConfigInput(raw: Partial<PlatformConfig>): PlatformConfig {
       String(normalized.siteName || 'International Earning Pay').trim().slice(0, 80) ||
       'International Earning Pay',
     logoText: String(normalized.logoText || 'IEP').trim().slice(0, 4).toUpperCase() || 'IEP',
-    logoUrl: isSafeHttpsUrl(normalized.logoUrl) ? normalized.logoUrl.trim() : '',
+    logoUrl: isSafeImageUrl(normalized.logoUrl) ? normalized.logoUrl.trim() : '',
     announcementEnabled: Boolean(normalized.announcementEnabled),
     announcementText: String(normalized.announcementText || '').trim().slice(0, 300),
     maintenanceMode: Boolean(normalized.maintenanceMode),
@@ -584,6 +637,7 @@ function sanitizeConfigInput(raw: Partial<PlatformConfig>): PlatformConfig {
     welcomeBonus: roundMoney(clampNum(normalized.welcomeBonus, 0, 1000, 5.5)),
     dailyCheckInBonus: roundMoney(clampNum(normalized.dailyCheckInBonus, 0, 100, 0.25)),
     referralEnabled: Boolean(normalized.referralEnabled),
+    referralOfferText: String(normalized.referralOfferText || '').trim().slice(0, 120),
     referralLevels: (normalized.referralLevels || []).slice(0, 10).map((lvl, idx) => ({
       level: idx + 1,
       label: String(lvl.label || `Level ${idx + 1}`).trim().slice(0, 40),
@@ -598,7 +652,7 @@ function sanitizeConfigInput(raw: Partial<PlatformConfig>): PlatformConfig {
       sub: String(s.sub || '').trim().slice(0, 220),
       cta: String(s.cta || '').trim().slice(0, 40),
       action: s.action === 'rewards' || s.action === 'team' || s.action === 'deposit' ? s.action : 'buy',
-      imageUrl: isSafeHttpsUrl(s.imageUrl) ? s.imageUrl.trim() : '',
+      imageUrl: isSafeImageUrl(s.imageUrl) ? s.imageUrl.trim() : '',
     })),
     paymentMethodsConfig: (normalized.paymentMethodsConfig || [])
       .slice(0, 30)
@@ -613,7 +667,7 @@ function sanitizeConfigInput(raw: Partial<PlatformConfig>): PlatformConfig {
         allowDeposit: Boolean(m.allowDeposit),
         allowWithdraw: Boolean(m.allowWithdraw),
         allowBuy: Boolean(m.allowBuy),
-        minAmount: roundMoney(clampNum(m.minAmount, 1, 10000, 1)),
+        minAmount: roundMoney(clampNum(m.minAmount, 0.5, 10000, 1)),
         feePercent: roundMoney(clampNum(m.feePercent, 0, 50, 0)),
         enabled: Boolean(m.enabled),
       }))
@@ -690,7 +744,7 @@ export function createApiEngine(db: SqlAdapter, env: BackendEnv) {
   const SESSION_SECRET = getOrCreateSessionSecret();
 
   function isEnvAdminConfigured(): boolean {
-    return Boolean(env.adminPassword && env.adminPassword.trim().length >= 8);
+    return Boolean(env.adminPassword && env.adminPassword.trim().length >= 6);
   }
 
   function getEnvAdminUsername(): string {
@@ -892,7 +946,18 @@ export function createApiEngine(db: SqlAdapter, env: BackendEnv) {
         'Content-Type, Authorization, X-Admin-Token, X-Requested-With';
     }
     if (setCookies.length > 0) {
-      headers['set-cookie'] = setCookies;
+      const isHttps =
+        env.isProd ||
+        String(reqHeaders['x-forwarded-proto'] || '').toLowerCase().includes('https') ||
+        String(reqHeaders.origin || '').toLowerCase().startsWith('https://');
+      headers['set-cookie'] = isHttps
+        ? setCookies
+        : setCookies.map((c) =>
+            c
+              .replace(/;\s*SameSite=None/gi, '; SameSite=Lax')
+              .replace(/;\s*Secure/gi, '')
+              .replace(/;\s*Partitioned/gi, '')
+          );
     }
     return headers;
   }
@@ -1359,6 +1424,24 @@ export function createApiEngine(db: SqlAdapter, env: BackendEnv) {
         )
         .map(mapNotifRow);
       const teamRow = db.get<{ cnt: number }>('SELECT COUNT(*) as cnt FROM users WHERE referred_by = ?', profile.referralCode);
+      const rewards = db
+        .all('SELECT * FROM rewards WHERE enabled = 1 ORDER BY sort_order ASC, created_at DESC LIMIT 60')
+        .map(mapRewardRow);
+      const claimRows = db.all<{ reward_id: string; claim_count: number; last_claimed_date: string }>(
+        'SELECT reward_id, COUNT(*) as claim_count, MAX(claimed_date) as last_claimed_date FROM reward_claims WHERE user_id = ? GROUP BY reward_id',
+        uid
+      );
+      const rewardClaims: Record<string, { claimCount: number; lastClaimedDate: string }> = {};
+      for (const r of claimRows) {
+        rewardClaims[String(r.reward_id)] = {
+          claimCount: Number(r.claim_count || 0),
+          lastClaimedDate: String(r.last_claimed_date || ''),
+        };
+      }
+      const completedOrderRow = db.get<{ cnt: number }>(
+        "SELECT COUNT(*) as cnt FROM orders WHERE user_id = ? AND status = 'completed'",
+        uid
+      );
 
       return json(req.headers, 200, {
         profile,
@@ -1369,6 +1452,9 @@ export function createApiEngine(db: SqlAdapter, env: BackendEnv) {
         paymentMethods,
         supportMessages,
         notifications,
+        rewards,
+        rewardClaims,
+        completedOrderCount: Number(completedOrderRow?.cnt || 0),
         teamCount: Number(teamRow?.cnt || 0),
       });
     }
@@ -1475,6 +1561,8 @@ export function createApiEngine(db: SqlAdapter, env: BackendEnv) {
       const revId = newId('rev');
       const now = Date.now();
       const today = getTodayIsoDate();
+      const rewardRate = roundMoney(Math.max(0, Math.min(100, Number(cfg.defaultBonusRate) || 0)));
+      const bonusAmount = rewardRate > 0 ? roundMoney((amount * rewardRate) / 100) : 0;
 
       db.transaction(() => {
         const fresh = db.get<DbRow>('SELECT * FROM users WHERE uid = ?', uid)!;
@@ -1483,14 +1571,16 @@ export function createApiEngine(db: SqlAdapter, env: BackendEnv) {
           `INSERT INTO transactions (
             id, user_id, type, title, amount, bonus_amount, status,
             method, sender_account, reference, order_id, reward_rate, created_at, updated_at
-          ) VALUES (?, ?, 'deposit', ?, ?, 0, 'pending', ?, ?, ?, '', 0, ?, ?)`,
+          ) VALUES (?, ?, 'deposit', ?, ?, ?, 'pending', ?, ?, ?, '', ?, ?, ?)`,
           txId,
           uid,
           lang === 'en' ? 'Deposit' : 'জমা',
           amount,
+          bonusAmount,
           payMethod,
           senderAccount,
           reference,
+          rewardRate,
           now,
           now
         );
@@ -1499,13 +1589,15 @@ export function createApiEngine(db: SqlAdapter, env: BackendEnv) {
             id, user_id, user_short_code, user_email_masked, kind, tx_id, order_id,
             amount, bonus_amount, reward_rate, method, sender_account, reference,
             status, admin_note, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, 'deposit', ?, '', ?, 0, 0, ?, ?, ?, 'pending', '', ?, ?)`,
+          ) VALUES (?, ?, ?, ?, 'deposit', ?, '', ?, ?, ?, ?, ?, ?, 'pending', '', ?, ?)`,
           revId,
           uid,
           String(fresh.short_code),
           maskEmail(String(fresh.email)),
           txId,
           amount,
+          bonusAmount,
+          rewardRate,
           payMethod,
           senderAccount,
           reference,
@@ -1525,7 +1617,7 @@ export function createApiEngine(db: SqlAdapter, env: BackendEnv) {
           uid
         );
       });
-      return json(req.headers, 201, { ok: true, txId });
+      return json(req.headers, 201, { ok: true, txId, bonusAmount, rewardRate });
     }
 
     const depositCancelMatch = /^\/api\/deposits\/([^/]+)\/cancel$/.exec(path);
@@ -1928,6 +2020,136 @@ export function createApiEngine(db: SqlAdapter, env: BackendEnv) {
       return json(req.headers, 201, { ok: true });
     }
 
+    const rewardClaimMatch = /^\/api\/rewards\/([^/]+)\/claim$/.exec(path);
+    if (method === 'POST' && rewardClaimMatch) {
+      const auth = await requireVerifiedUser(req);
+      if ('status' in auth && 'body' in auth && !('uid' in auth)) return auth as ApiOutgoingResponse;
+      const user = auth as DbRow;
+      if (user.account_status === 'suspended') {
+        return json(req.headers, 403, { code: 'ACCOUNT_SUSPENDED', message: 'Your account is suspended.' });
+      }
+      const uid = String(user.uid);
+      const rewardId = decodeURIComponent(rewardClaimMatch[1]);
+      const lang = body.lang === 'en' ? 'en' : 'bn';
+      const today = getTodayIsoDate();
+
+      try {
+        let creditedAmount = 0;
+        db.transaction(() => {
+          const reward = db.get<DbRow>('SELECT * FROM rewards WHERE id = ? AND enabled = 1', rewardId);
+          if (!reward) throw new Error('NOT_FOUND');
+
+          const fresh = db.get<DbRow>('SELECT * FROM users WHERE uid = ?', uid)!;
+          const totalDeposit = roundMoney(Number(fresh.total_deposit || 0));
+          const minDep = roundMoney(Number(reward.min_deposit_required || 0));
+          const minOrd = Math.max(0, Math.round(Number(reward.min_orders_required || 0)));
+
+          if (totalDeposit < minDep) throw new Error('DEPOSIT_REQUIREMENT_NOT_MET');
+
+          const completedRow = db.get<{ cnt: number }>(
+            "SELECT COUNT(*) as cnt FROM orders WHERE user_id = ? AND status = 'completed'",
+            uid
+          );
+          const completedOrders = Number(completedRow?.cnt || 0);
+          if (completedOrders < minOrd) throw new Error('ORDER_REQUIREMENT_NOT_MET');
+
+          const freq = String(reward.frequency || 'once');
+          const totalClaimsRow = db.get<{ cnt: number }>(
+            'SELECT COUNT(*) as cnt FROM reward_claims WHERE user_id = ? AND reward_id = ?',
+            uid,
+            rewardId
+          );
+          const totalClaims = Number(totalClaimsRow?.cnt || 0);
+
+          if (freq === 'once') {
+            if (totalClaims > 0) throw new Error('ALREADY_CLAIMED');
+          } else if (freq === 'daily') {
+            const todayRow = db.get<{ cnt: number }>(
+              'SELECT COUNT(*) as cnt FROM reward_claims WHERE user_id = ? AND reward_id = ? AND claimed_date = ?',
+              uid,
+              rewardId,
+              today
+            );
+            if (Number(todayRow?.cnt || 0) > 0) throw new Error('ALREADY_CLAIMED');
+          } else {
+            if (minOrd > 0) {
+              const allowedClaims = Math.floor(completedOrders / minOrd);
+              if (totalClaims >= allowedClaims) throw new Error('ALREADY_CLAIMED');
+            } else {
+              const todayRow = db.get<{ cnt: number }>(
+                'SELECT COUNT(*) as cnt FROM reward_claims WHERE user_id = ? AND reward_id = ? AND claimed_date = ?',
+                uid,
+                rewardId,
+                today
+              );
+              if (Number(todayRow?.cnt || 0) > 0) throw new Error('ALREADY_CLAIMED');
+            }
+          }
+
+          creditedAmount = roundMoney(Math.max(0, Number(reward.reward_amount || 0)));
+          if (creditedAmount <= 0) throw new Error('NO_FIXED_REWARD');
+
+          const now = Date.now();
+          const sameDay = fresh.today_date === today;
+          db.run(
+            `UPDATE users SET balance = ?, total_income = ?, today_date = ?, today_income = ?,
+              today_deposit = ?, today_deposit_count = ?, today_withdraw = ?, today_withdraw_count = ?,
+              updated_at = ? WHERE uid = ?`,
+            roundMoney(Number(fresh.balance || 0) + creditedAmount),
+            roundMoney(Number(fresh.total_income || 0) + creditedAmount),
+            today,
+            roundMoney((sameDay ? Number(fresh.today_income || 0) : 0) + creditedAmount),
+            sameDay ? Number(fresh.today_deposit || 0) : 0,
+            sameDay ? Number(fresh.today_deposit_count || 0) : 0,
+            sameDay ? Number(fresh.today_withdraw || 0) : 0,
+            sameDay ? Number(fresh.today_withdraw_count || 0) : 0,
+            now,
+            uid
+          );
+
+          db.run(
+            'INSERT INTO reward_claims (id, user_id, reward_id, claimed_date, amount, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+            newId('rcl'),
+            uid,
+            rewardId,
+            today,
+            creditedAmount,
+            now
+          );
+
+          db.run(
+            `INSERT INTO transactions (
+              id, user_id, type, title, amount, bonus_amount, status,
+              method, sender_account, reference, order_id, reward_rate, created_at, updated_at
+            ) VALUES (?, ?, 'bonus', ?, ?, 0, 'completed', ?, '', ?, '', ?, ?, ?)`,
+            newId('tx'),
+            uid,
+            String(reward.title || (lang === 'en' ? 'Reward Bonus' : 'পুরস্কার বোনাস')).slice(0, 80),
+            creditedAmount,
+            'Reward',
+            `RWD-${rewardId.slice(-6).toUpperCase()}`,
+            roundMoney(Number(reward.bonus_percent || 0)),
+            now,
+            now
+          );
+        });
+        return json(req.headers, 200, { ok: true, amount: creditedAmount });
+      } catch (err) {
+        if (err instanceof Error) {
+          if (err.message === 'NOT_FOUND') return json(req.headers, 404, { code: 'NOT_FOUND' });
+          if (err.message === 'ALREADY_CLAIMED') return json(req.headers, 409, { code: 'ALREADY_CLAIMED' });
+          if (
+            err.message === 'DEPOSIT_REQUIREMENT_NOT_MET' ||
+            err.message === 'ORDER_REQUIREMENT_NOT_MET' ||
+            err.message === 'NO_FIXED_REWARD'
+          ) {
+            return json(req.headers, 400, { code: err.message });
+          }
+        }
+        return json(req.headers, 500, { code: 'SERVER_ERROR' });
+      }
+    }
+
     // ---- Admin Authentication Routes (/admin) ----
     if (method === 'GET' && path === '/api/admin/auth/status') {
       const envManaged = isEnvAdminConfigured();
@@ -1961,7 +2183,7 @@ export function createApiEngine(db: SqlAdapter, env: BackendEnv) {
       if (isEnvAdminConfigured()) return json(req.headers, 409, { code: 'ALREADY_CONFIGURED' });
       const username = String(body.username || '').trim();
       const password = String(body.password || '');
-      if (!USERNAME_PATTERN.test(username) || password.length < 8 || password.length > 64) {
+      if (!USERNAME_PATTERN.test(username) || password.length < 6 || password.length > 64) {
         return json(req.headers, 400, { code: 'INVALID_INPUT' });
       }
       try {
@@ -2065,7 +2287,7 @@ export function createApiEngine(db: SqlAdapter, env: BackendEnv) {
       const currentPassword = String(body.currentPassword || '');
       const newUsername = String(body.newUsername || '').trim();
       const newPassword = String(body.newPassword || '');
-      if (!USERNAME_PATTERN.test(newUsername) || newPassword.length < 8 || newPassword.length > 64) {
+      if (!USERNAME_PATTERN.test(newUsername) || newPassword.length < 6 || newPassword.length > 64) {
         return json(req.headers, 400, { code: 'INVALID_INPUT' });
       }
       const vault = db.get<DbRow>('SELECT * FROM admin_vault WHERE id = ?', 'vault');
@@ -2110,6 +2332,7 @@ export function createApiEngine(db: SqlAdapter, env: BackendEnv) {
       const reviews = db.all('SELECT * FROM pending_reviews ORDER BY created_at DESC LIMIT 120').map(mapReviewRow);
       const users = db.all('SELECT * FROM users ORDER BY created_at DESC LIMIT 200').map(mapUserRow);
       const packages = db.all('SELECT * FROM packages ORDER BY sort_order ASC, amount ASC LIMIT 120').map(mapPackageRow);
+      const rewards = db.all('SELECT * FROM rewards ORDER BY sort_order ASC, created_at DESC LIMIT 80').map(mapRewardRow);
       const notifications = db.all('SELECT * FROM notifications ORDER BY created_at DESC LIMIT 80').map(mapNotifRow);
       const adminMembers = db
         .all('SELECT uid, email, display_name, admin_added_by, admin_added_at, created_at FROM users WHERE is_admin = 1')
@@ -2142,6 +2365,7 @@ export function createApiEngine(db: SqlAdapter, env: BackendEnv) {
         reviews,
         users,
         packages,
+        rewards,
         notifications,
         config,
       });
@@ -2180,12 +2404,16 @@ export function createApiEngine(db: SqlAdapter, env: BackendEnv) {
 
           if (decision === 'approved') {
             if (kind === 'deposit') {
+              const depositTotalCredit = roundMoney(amount + Math.max(0, bonus));
+              const depositBonus = roundMoney(Math.max(0, bonus));
               db.run(
-                'UPDATE users SET balance = ?, total_deposit = ?, today_date = ?, today_deposit = ?, updated_at = ? WHERE uid = ?',
-                roundMoney(Number(user.balance || 0) + amount),
+                'UPDATE users SET balance = ?, total_deposit = ?, total_income = ?, today_date = ?, today_deposit = ?, today_income = ?, updated_at = ? WHERE uid = ?',
+                roundMoney(Number(user.balance || 0) + depositTotalCredit),
                 roundMoney(Number(user.total_deposit || 0) + amount),
+                roundMoney(Number(user.total_income || 0) + depositBonus),
                 today,
                 roundMoney((sameDay ? Number(user.today_deposit || 0) : 0) + amount),
+                roundMoney((sameDay ? Number(user.today_income || 0) : 0) + depositBonus),
                 now,
                 targetUid
               );
@@ -2373,15 +2601,17 @@ export function createApiEngine(db: SqlAdapter, env: BackendEnv) {
       const category = body.category === 'usdt' ? 'usdt' : 'usdt_task';
       const provider = body.provider === 'OKX' || body.provider === 'Bybit' ? body.provider : 'Binance';
       const amount = roundMoney(Number(body.amount));
-      const profit = roundMoney(Number(body.profit));
-      const rewardRate = roundMoney(Number(body.rewardRate));
+      const profit = roundMoney(Math.max(0, Number.isFinite(Number(body.profit)) ? Number(body.profit) : 0));
+      const rewardRate = roundMoney(
+        Math.max(0, Number.isFinite(Number(body.rewardRate)) ? Number(body.rewardRate) : 0)
+      );
       const settlementMins = Math.max(1, Math.min(1440, Math.round(Number(body.settlementMins) || 15)));
-      const verifiedMerchant = String(body.verifiedMerchant || 'Verified Merchant').trim().slice(0, 60);
+      const verifiedMerchant = String(body.verifiedMerchant || 'Verified Merchant').trim().slice(0, 60) || 'Verified Merchant';
       const enabled = body.enabled === false ? 0 : 1;
       const sortOrder = Math.max(0, Math.min(10000, Math.round(Number(body.sortOrder) || 0)));
 
       if (!Number.isFinite(amount) || amount <= 0 || amount > 100000 || !Number.isFinite(profit) || profit < 0) {
-        return json(req.headers, 400, { code: 'INVALID_INPUT' });
+        return json(req.headers, 400, { code: 'INVALID_AMOUNT' });
       }
       const rangeKey = deriveRangeKey(amount);
       const now = Date.now();
@@ -2451,6 +2681,100 @@ export function createApiEngine(db: SqlAdapter, env: BackendEnv) {
             now
           );
         }
+      });
+      return json(req.headers, 200, { ok: true });
+    }
+
+    if (method === 'POST' && path === '/api/admin/rewards') {
+      const adminAuth = await requireAdmin(req);
+      if ('status' in adminAuth) return adminAuth;
+      const id =
+        String(body.id || newId('rwd'))
+          .replace(/[^a-zA-Z0-9_-]/g, '')
+          .slice(0, 60) || newId('rwd');
+      const title = String(body.title || '').trim().slice(0, 80);
+      const description = String(body.description || '').trim().slice(0, 260);
+      const category =
+        body.category === 'deposit_bonus' ||
+        body.category === 'package_bonus' ||
+        body.category === 'milestone'
+          ? body.category
+          : 'promo';
+      const rewardAmount = roundMoney(
+        Math.max(0, Math.min(100000, Number.isFinite(Number(body.rewardAmount)) ? Number(body.rewardAmount) : 0))
+      );
+      const bonusPercent = roundMoney(
+        Math.max(0, Math.min(500, Number.isFinite(Number(body.bonusPercent)) ? Number(body.bonusPercent) : 0))
+      );
+      const minDepositRequired = roundMoney(
+        Math.max(
+          0,
+          Math.min(100000, Number.isFinite(Number(body.minDepositRequired)) ? Number(body.minDepositRequired) : 0)
+        )
+      );
+      const minOrdersRequired = Math.max(
+        0,
+        Math.min(10000, Math.round(Number.isFinite(Number(body.minOrdersRequired)) ? Number(body.minOrdersRequired) : 0))
+      );
+      const frequency =
+        body.frequency === 'daily' || body.frequency === 'unlimited' ? body.frequency : 'once';
+      const badgeText = String(body.badgeText || '').trim().slice(0, 32);
+      const enabled = body.enabled === false ? 0 : 1;
+      const sortOrder = Math.max(0, Math.min(10000, Math.round(Number(body.sortOrder) || 0)));
+
+      if (!title) {
+        return json(req.headers, 400, { code: 'INVALID_INPUT' });
+      }
+      if (rewardAmount <= 0 && bonusPercent <= 0) {
+        return json(req.headers, 400, { code: 'INVALID_AMOUNT' });
+      }
+
+      const now = Date.now();
+      db.run(
+        `INSERT INTO rewards (
+          id, title, description, category, reward_amount, bonus_percent,
+          min_deposit_required, min_orders_required, frequency, badge_text,
+          enabled, sort_order, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          title = excluded.title,
+          description = excluded.description,
+          category = excluded.category,
+          reward_amount = excluded.reward_amount,
+          bonus_percent = excluded.bonus_percent,
+          min_deposit_required = excluded.min_deposit_required,
+          min_orders_required = excluded.min_orders_required,
+          frequency = excluded.frequency,
+          badge_text = excluded.badge_text,
+          enabled = excluded.enabled,
+          sort_order = excluded.sort_order,
+          updated_at = excluded.updated_at`,
+        id,
+        title,
+        description,
+        category,
+        rewardAmount,
+        bonusPercent,
+        minDepositRequired,
+        minOrdersRequired,
+        frequency,
+        badgeText,
+        enabled,
+        sortOrder,
+        now,
+        now
+      );
+      return json(req.headers, 200, { ok: true, id });
+    }
+
+    const rewardDeleteMatch = /^\/api\/admin\/rewards\/([^/]+)$/.exec(path);
+    if (method === 'DELETE' && rewardDeleteMatch) {
+      const adminAuth = await requireAdmin(req);
+      if ('status' in adminAuth) return adminAuth;
+      const rewardId = decodeURIComponent(rewardDeleteMatch[1]);
+      db.transaction(() => {
+        db.run('DELETE FROM rewards WHERE id = ?', rewardId);
+        db.run('DELETE FROM reward_claims WHERE reward_id = ?', rewardId);
       });
       return json(req.headers, 200, { ok: true });
     }

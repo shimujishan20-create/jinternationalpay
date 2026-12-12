@@ -11,6 +11,8 @@ import {
   type PendingReview,
   type PlatformConfig,
   type PlatformPackage,
+  type PlatformReward,
+  type RewardClaimSummary,
   type SupportMessage,
   type UsdtOffer,
   type UsdtOrder,
@@ -18,6 +20,7 @@ import {
   type WalletTransaction,
 } from '../types';
 import {
+  ApiError,
   apiRequest,
   hydrateTimestamps,
   setMemoryAdminToken,
@@ -134,6 +137,9 @@ export interface UserBootstrapData {
   paymentMethods: PaymentMethod[];
   supportMessages: SupportMessage[];
   notifications: AppNotification[];
+  rewards: PlatformReward[];
+  rewardClaims: Record<string, RewardClaimSummary>;
+  completedOrderCount: number;
   teamCount: number;
 }
 
@@ -147,6 +153,9 @@ export async function fetchUserBootstrap(): Promise<UserBootstrapData> {
     paymentMethods: Record<string, unknown>[];
     supportMessages: Record<string, unknown>[];
     notifications: Record<string, unknown>[];
+    rewards?: Record<string, unknown>[];
+    rewardClaims?: Record<string, RewardClaimSummary>;
+    completedOrderCount?: number;
     teamCount: number;
   }>('/api/bootstrap');
 
@@ -163,6 +172,9 @@ export async function fetchUserBootstrap(): Promise<UserBootstrapData> {
       (r) => hydrateTimestamps(r) as unknown as SupportMessage
     ),
     notifications: raw.notifications.map((r) => hydrateTimestamps(r) as unknown as AppNotification),
+    rewards: (raw.rewards ?? []).map((r) => hydrateTimestamps(r) as unknown as PlatformReward),
+    rewardClaims: raw.rewardClaims ?? {},
+    completedOrderCount: Number(raw.completedOrderCount ?? 0),
     teamCount: raw.teamCount,
   };
 }
@@ -275,6 +287,16 @@ export async function sendSupportMessage(text: string, autoReply: string): Promi
   });
 }
 
+export async function claimReward(
+  rewardId: string,
+  lang: Language
+): Promise<{ ok: boolean; amount: number }> {
+  return apiRequest(`/api/rewards/${encodeURIComponent(rewardId)}/claim`, {
+    method: 'POST',
+    body: { lang },
+  });
+}
+
 // ---- Admin Auth & Management (/admin) ----
 export interface AdminAuthStatus {
   needsSetup: boolean;
@@ -342,8 +364,11 @@ export async function adminChangeVaultCredentials(
       admin: true,
     });
     return true;
-  } catch {
-    return false;
+  } catch (err) {
+    if (err instanceof ApiError && err.code === 'INVALID_CURRENT_PASSWORD') {
+      return false;
+    }
+    throw err;
   }
 }
 
@@ -355,6 +380,7 @@ export interface AdminBootstrapData {
   reviews: PendingReview[];
   users: UserProfile[];
   packages: PlatformPackage[];
+  rewards: PlatformReward[];
   notifications: AppNotification[];
   config: PlatformConfig;
 }
@@ -368,6 +394,7 @@ export async function fetchAdminBootstrap(): Promise<AdminBootstrapData> {
     reviews: Record<string, unknown>[];
     users: Record<string, unknown>[];
     packages: Record<string, unknown>[];
+    rewards?: Record<string, unknown>[];
     notifications: Record<string, unknown>[];
     config: Partial<PlatformConfig> & { updatedAtMs?: number | null };
   }>('/api/admin/bootstrap', { admin: true });
@@ -384,6 +411,7 @@ export async function fetchAdminBootstrap(): Promise<AdminBootstrapData> {
     reviews: raw.reviews.map((r) => hydrateTimestamps(r) as unknown as PendingReview),
     users: raw.users.map((r) => hydrateTimestamps(r) as unknown as UserProfile),
     packages: raw.packages.map((r) => hydrateTimestamps(r) as unknown as PlatformPackage),
+    rewards: (raw.rewards ?? []).map((r) => hydrateTimestamps(r) as unknown as PlatformReward),
     notifications: raw.notifications.map((r) => hydrateTimestamps(r) as unknown as AppNotification),
     config: normalizePlatformConfig(
       hydrateTimestamps(raw.config as Record<string, unknown>) as Partial<PlatformConfig>
@@ -452,6 +480,23 @@ export async function adminDeletePackage(pkgId: string): Promise<void> {
 export async function adminSeedDefaultPackages(): Promise<void> {
   await apiRequest('/api/admin/packages/seed', {
     method: 'POST',
+    admin: true,
+  });
+}
+
+export async function adminSaveReward(
+  reward: Omit<PlatformReward, 'createdAt' | 'updatedAt'>
+): Promise<void> {
+  await apiRequest('/api/admin/rewards', {
+    method: 'POST',
+    body: reward,
+    admin: true,
+  });
+}
+
+export async function adminDeleteReward(rewardId: string): Promise<void> {
+  await apiRequest(`/api/admin/rewards/${encodeURIComponent(rewardId)}`, {
+    method: 'DELETE',
     admin: true,
   });
 }

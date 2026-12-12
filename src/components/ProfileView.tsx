@@ -29,6 +29,7 @@ interface ProfileViewProps {
   openOrderCount: number;
   savedMethodCount: number;
   teamCount: number;
+  availableRewardCount?: number;
   onToggleLang: () => void;
   onOpenDeposit: () => void;
   onOpenWithdraw: () => void;
@@ -52,6 +53,7 @@ export function ProfileView({
   openOrderCount,
   savedMethodCount,
   teamCount,
+  availableRewardCount = 0,
   onToggleLang,
   onOpenDeposit,
   onOpenWithdraw,
@@ -102,6 +104,7 @@ export function ProfileView({
       key: 'rewards',
       icon: Award,
       label: t.newRewards,
+      meta: availableRewardCount > 0 ? `${availableRewardCount}` : undefined,
       onClick: onOpenRewards,
     },
     {

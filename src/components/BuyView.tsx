@@ -1,14 +1,13 @@
 import { useMemo, useState } from 'react';
 import { ClipboardList, Clock } from 'lucide-react';
 import { motion } from 'motion/react';
-import { ORDER_RANGES, USDT_OFFERS } from '../data/catalog';
+import { USDT_OFFERS } from '../data/catalog';
 import { getT } from '../i18n';
 import {
   formatCountdown,
   formatUsd,
   type Language,
   type OrderCategory,
-  type OrderRangeKey,
   type UsdtOffer,
   type UsdtOrder,
 } from '../types';
@@ -39,12 +38,14 @@ export function BuyView({
 }: BuyViewProps) {
   const t = getT(lang);
   const [category, setCategory] = useState<OrderCategory>('usdt_task');
-  const [rangeKey, setRangeKey] = useState<OrderRangeKey>('1-9');
 
   const sourceOffers = offers.length > 0 ? offers : USDT_OFFERS;
   const filteredOffers = useMemo(
-    () => sourceOffers.filter((o) => o.category === category && o.rangeKey === rangeKey),
-    [sourceOffers, category, rangeKey]
+    () =>
+      sourceOffers
+        .filter((o) => o.category === category)
+        .sort((a, b) => a.amount - b.amount),
+    [sourceOffers, category]
   );
 
   const remainingMs = unpaidOrder?.expiresAt ? unpaidOrder.expiresAt.toMillis() - nowMs : 0;
@@ -128,46 +129,18 @@ export function BuyView({
         </div>
       )}
 
-      {/* Scrollable Range Filter Controls with sliding highlight */}
-      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5" role="tablist">
-        {ORDER_RANGES.map((range) => {
-          const active = range.key === rangeKey;
-          return (
-            <button
-              key={range.key}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => setRangeKey(range.key)}
-              className={`relative min-h-[40px] shrink-0 rounded-xl px-4 text-xs sm:text-sm font-bold tabular-nums transition-colors whitespace-nowrap cursor-pointer ${
-                active ? 'text-white' : 'bg-white/80 text-[#365048] hover:bg-white'
-              }`}
-            >
-              {active && (
-                <motion.span
-                  layoutId="buyRangeTab"
-                  transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                  className="absolute inset-0 rounded-xl bg-[#064C3F] shadow-xs"
-                />
-              )}
-              <span className="relative z-10">{range.label}</span>
-            </button>
-          );
-        })}
-      </div>
-
       {/* Offer Cards Grid */}
       {filteredOffers.length === 0 ? (
         <div className="iep-glass-card rounded-[24px] p-10 text-center text-sm text-[#4B645C]">
           {lang === 'bn'
-            ? 'এই রেঞ্জে বর্তমানে কোনো সক্রিয় প্যাকেজ নেই।'
-            : 'No active packages in this range right now.'}
+            ? 'এই বিভাগে বর্তমানে কোনো সক্রিয় প্যাকেজ নেই।'
+            : 'No active packages in this category right now.'}
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
           {filteredOffers.map((offer, idx) => (
             <motion.article
-              key={`${category}-${rangeKey}-${offer.id}`}
+              key={`${category}-${offer.id}`}
               initial={{ opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.22, delay: Math.min(idx * 0.04, 0.2), ease: [0.16, 1, 0.3, 1] }}

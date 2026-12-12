@@ -1,21 +1,28 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowDown,
   ArrowUp,
   Bell,
   Check,
+  CheckCircle2,
   ClipboardCheck,
   Copy,
   CreditCard,
   Eye,
   EyeOff,
+  Gift,
+  Home,
+  Image as ImageIcon,
   KeyRound,
   Layers,
+  Loader2,
   Lock,
   Package,
   Palette,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
   Send,
   ShieldCheck,
@@ -27,12 +34,15 @@ import {
   X,
 } from 'lucide-react';
 import { ORDER_RANGES, USDT_OFFERS } from '../data/catalog';
+import { ApiError } from '../services/apiClient';
 import {
   ADMIN_EMAIL,
   createEntityId,
   deriveRangeKey,
   formatTimestamp,
   formatUsd,
+  isSafeHttpsUrl,
+  isSafeImageUrl,
   roundMoney,
   type AccountStatus,
   type AdminMemberRecord,
@@ -48,7 +58,10 @@ import {
   type PendingReview,
   type PlatformConfig,
   type PlatformPackage,
+  type PlatformReward,
   type ReferralLevelConfig,
+  type RewardCategory,
+  type RewardFrequency,
   type UserProfile,
 } from '../types';
 import { MuktaEmblem } from './Illustrations';
@@ -57,6 +70,7 @@ type AdminTab =
   | 'reviews'
   | 'users'
   | 'packages'
+  | 'rewards'
   | 'payments'
   | 'referrals'
   | 'branding'
@@ -66,7 +80,8 @@ type AdminTab =
 interface AdminPanelModalProps {
   open: boolean;
   onClose: () => void;
-  onLockPanel: () => void;
+  onLockPanel: () => Promise<void> | void;
+  onSessionExpired: () => void;
   lang: Language;
   currentUid: string;
   adminEmail: string;
@@ -75,6 +90,7 @@ interface AdminPanelModalProps {
   reviews: PendingReview[];
   users: UserProfile[];
   packages: PlatformPackage[];
+  rewards: PlatformReward[];
   notifications: AppNotification[];
   config: PlatformConfig;
   onCopyText: (val: string) => void;
@@ -94,6 +110,8 @@ interface AdminPanelModalProps {
   onSavePackage: (pkg: Omit<PlatformPackage, 'updatedAt'>) => Promise<void>;
   onDeletePackage: (pkgId: string) => Promise<void>;
   onSeedDefaultPackages: () => Promise<void>;
+  onSaveReward: (reward: Omit<PlatformReward, 'createdAt' | 'updatedAt'>) => Promise<void>;
+  onDeleteReward: (rewardId: string) => Promise<void>;
   onSaveConfig: (next: Omit<PlatformConfig, 'updatedAt'>) => Promise<void>;
   onSendNotification: (input: {
     targetUserId: string;
@@ -142,10 +160,53 @@ function emptyChannelDraft(): PaymentChannelConfig {
   };
 }
 
+function emptyRewardDraft(nextSort: number): Omit<PlatformReward, 'createdAt' | 'updatedAt'> {
+  return {
+    id: '',
+    title: '',
+    description: '',
+    category: 'deposit_bonus',
+    rewardAmount: 1,
+    bonusPercent: 0,
+    minDepositRequired: 0,
+    minOrdersRequired: 0,
+    frequency: 'once',
+    badgeText: '',
+    enabled: true,
+    sortOrder: nextSort,
+  };
+}
+
+function serializeConfigWithoutTimestamp(cfg: Omit<PlatformConfig, 'updatedAt'>): string {
+  return JSON.stringify({
+    siteName: cfg.siteName,
+    logoText: cfg.logoText,
+    logoUrl: cfg.logoUrl,
+    announcementEnabled: cfg.announcementEnabled,
+    announcementText: cfg.announcementText,
+    maintenanceMode: cfg.maintenanceMode,
+    maintenanceMessage: cfg.maintenanceMessage,
+    supportUrl: cfg.supportUrl,
+    usdtRate: cfg.usdtRate,
+    defaultBonusRate: cfg.defaultBonusRate,
+    minDeposit: cfg.minDeposit,
+    minWithdraw: cfg.minWithdraw,
+    orderExpiryMinutes: cfg.orderExpiryMinutes,
+    welcomeBonus: cfg.welcomeBonus,
+    dailyCheckInBonus: cfg.dailyCheckInBonus,
+    referralEnabled: cfg.referralEnabled,
+    referralOfferText: cfg.referralOfferText,
+    referralLevels: cfg.referralLevels,
+    heroSlides: cfg.heroSlides,
+    paymentMethodsConfig: cfg.paymentMethodsConfig,
+  });
+}
+
 export function AdminPanelModal({
   open,
   onClose,
   onLockPanel,
+  onSessionExpired,
   lang,
   currentUid,
   adminEmail,
@@ -154,6 +215,7 @@ export function AdminPanelModal({
   reviews,
   users,
   packages,
+  rewards,
   notifications,
   config,
   onCopyText,
@@ -164,6 +226,8 @@ export function AdminPanelModal({
   onSavePackage,
   onDeletePackage,
   onSeedDefaultPackages,
+  onSaveReward,
+  onDeleteReward,
   onSaveConfig,
   onSendNotification,
   onDeleteNotification,
@@ -174,6 +238,9 @@ export function AdminPanelModal({
   const bn = lang === 'bn';
   const [tab, setTab] = useState<AdminTab>('reviews');
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [panelError, setPanelError] = useState<string | null>(null);
+  const [panelSuccess, setPanelSuccess] = useState<string | null>(null);
+  const [pendingLeaveAction, setPendingLeaveAction] = useState<'lock' | 'exit' | null>(null);
 
   // Reviews state
   const [reviewFilter, setReviewFilter] = useState<'pending' | 'all'>('pending');
@@ -191,6 +258,12 @@ export function AdminPanelModal({
   const [pkgCategoryFilter, setPkgCategoryFilter] = useState<'all' | OrderCategory>('all');
   const [editingPkg, setEditingPkg] = useState<Omit<PlatformPackage, 'updatedAt'> | null>(null);
 
+  // Rewards state
+  const [editingReward, setEditingReward] = useState<Omit<
+    PlatformReward,
+    'createdAt' | 'updatedAt'
+  > | null>(null);
+
   // Unified config draft
   const [draft, setDraft] = useState<Omit<PlatformConfig, 'updatedAt'>>(() => {
     const { updatedAt: _u, ...rest } = config;
@@ -198,6 +271,14 @@ export function AdminPanelModal({
   });
   const [newChannel, setNewChannel] = useState<PaymentChannelConfig | null>(null);
   const [editingChannelId, setEditingChannelId] = useState<string | null>(null);
+  const [previewSlideIdx, setPreviewSlideIdx] = useState(0);
+  const [lastAddedSlideId, setLastAddedSlideId] = useState<string | null>(null);
+
+  const savedSnapshot = useMemo(() => serializeConfigWithoutTimestamp(config), [config]);
+  const draftSnapshot = useMemo(() => serializeConfigWithoutTimestamp(draft), [draft]);
+  const isConfigDirty = draftSnapshot !== savedSnapshot;
+  const lastSyncedSnapshotRef = useRef<string>(savedSnapshot);
+  const forceSyncNextConfigRef = useRef<boolean>(false);
 
   // Notifications state
   const [notifTarget, setNotifTarget] = useState<string>('ALL');
@@ -221,19 +302,41 @@ export function AdminPanelModal({
     }
   }, [adminVault?.username]);
 
+  // Only sync incoming server config into draft when server data changes and user has no unsaved edits (or right after Save)
   useEffect(() => {
-    const { updatedAt: _u, ...rest } = config;
-    setDraft(rest);
-  }, [config]);
+    if (lastSyncedSnapshotRef.current === savedSnapshot) {
+      return;
+    }
+    if (forceSyncNextConfigRef.current || draftSnapshot === lastSyncedSnapshotRef.current) {
+      forceSyncNextConfigRef.current = false;
+      lastSyncedSnapshotRef.current = savedSnapshot;
+      const { updatedAt: _u, ...rest } = config;
+      setDraft(rest);
+    }
+  }, [config, savedSnapshot, draftSnapshot]);
 
+  // Escape closes only inline editors/confirmations, never kicks the admin out of /admin
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key !== 'Escape') return;
+      if (pendingLeaveAction) {
+        setPendingLeaveAction(null);
+      } else if (editingPkg) {
+        setEditingPkg(null);
+      } else if (editingReward) {
+        setEditingReward(null);
+      } else if (newChannel) {
+        setNewChannel(null);
+      } else if (editingChannelId) {
+        setEditingChannelId(null);
+      } else if (adjustUid) {
+        setAdjustUid(null);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  }, [open, pendingLeaveAction, editingPkg, editingReward, newChannel, editingChannelId, adjustUid]);
 
   const pendingReviews = useMemo(
     () => reviews.filter((r) => r.status === 'pending'),
@@ -274,6 +377,11 @@ export function AdminPanelModal({
     return map;
   }, [users]);
 
+  const sortedRewards = useMemo(
+    () => [...rewards].sort((a, b) => a.sortOrder - b.sortOrder || a.rewardAmount - b.rewardAmount),
+    [rewards]
+  );
+
   if (!open) return null;
 
   const navItems: { key: AdminTab; label: string; icon: typeof ClipboardCheck; badge?: number }[] = [
@@ -285,6 +393,12 @@ export function AdminPanelModal({
     },
     { key: 'users', label: bn ? 'ইউজার' : 'Users', icon: Users, badge: users.length || undefined },
     { key: 'packages', label: bn ? 'প্যাকেজ' : 'Packages', icon: Package },
+    {
+      key: 'rewards',
+      label: bn ? 'পুরস্কার ও বোনাস' : 'Rewards & Bonus',
+      icon: Gift,
+      badge: rewards.filter((r) => r.enabled).length || undefined,
+    },
     { key: 'payments', label: bn ? 'পেমেন্ট মাধ্যম' : 'Payments', icon: CreditCard },
     { key: 'referrals', label: bn ? 'রেফার লেভেল' : 'Referrals', icon: Layers },
     { key: 'branding', label: bn ? 'ব্র্যান্ড ও স্লাইডার' : 'Brand & Slider', icon: Palette },
@@ -292,12 +406,188 @@ export function AdminPanelModal({
     { key: 'access', label: bn ? 'অ্যাক্সেস ও পাসওয়ার্ড' : 'Access & Password', icon: KeyRound },
   ];
 
-  const handleSaveDraft = async (nextDraft?: Omit<PlatformConfig, 'updatedAt'>) => {
-    setBusyKey('save_config');
+  const formatActionError = (err: unknown): string => {
+    if (err instanceof ApiError) {
+      switch (err.code) {
+        case 'ADMIN_UNAUTHORIZED':
+          return bn
+            ? 'অ্যাডমিন সেশন শেষ হয়েছে। আবার আনলক করুন।'
+            : 'Admin session expired. Please unlock again.';
+        case 'INVALID_INPUT':
+          return bn
+            ? 'দয়া করে সব প্রয়োজনীয় তথ্য সঠিকভাবে পূরণ করুন।'
+            : 'Please check all required fields and try again.';
+        case 'INVALID_AMOUNT':
+          return bn ? 'সঠিক পরিমাণ (০.০১ – ১০০,০০০) দিন।' : 'Enter a valid amount (0.01–100,000).';
+        case 'NOT_FOUND':
+        case 'USER_NOT_FOUND':
+          return bn ? 'নির্বাচিত তথ্যটি আর পাওয়া যায়নি।' : 'Requested record was not found.';
+        case 'ENV_MANAGED':
+          return bn
+            ? 'পাসওয়ার্ড এনভায়রনমেন্ট সেটিংস থেকে নিয়ন্ত্রিত হচ্ছে।'
+            : 'Credentials are managed via environment variables.';
+        case 'CANNOT_REMOVE_SELF':
+          return bn ? 'নিজের অ্যাডমিন অ্যাক্সেস সরানো যাবে না।' : 'You cannot remove your own access.';
+        case 'PROTECTED_OWNER':
+          return bn ? 'মূল ওনারের অ্যাক্সেস সরানো যাবে না।' : 'Primary owner cannot be removed.';
+        default:
+          return err.message && err.message !== err.code
+            ? err.message
+            : bn
+            ? `কাজটি সম্পন্ন করা যায়নি (${err.code})।`
+            : `Action failed (${err.code}).`;
+      }
+    }
+    return bn
+      ? 'সার্ভারের সাথে সংযোগে সমস্যা হয়েছে। আবার চেষ্টা করুন।'
+      : 'Something went wrong. Please try again.';
+  };
+
+  const runAction = async (
+    key: string,
+    fn: () => Promise<void>,
+    successMsg?: string
+  ): Promise<boolean> => {
+    setPanelError(null);
+    setPanelSuccess(null);
+    setBusyKey(key);
     try {
-      await onSaveConfig(nextDraft ?? draft);
+      await fn();
+      if (successMsg) {
+        setPanelSuccess(successMsg);
+      }
+      return true;
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onSessionExpired();
+        return false;
+      }
+      setPanelError(formatActionError(err));
+      return false;
     } finally {
       setBusyKey(null);
+    }
+  };
+
+  const validateConfigDraft = (target: Omit<PlatformConfig, 'updatedAt'>): string | null => {
+    if (!target.siteName.trim()) {
+      return bn ? 'সাইটের নাম খালি রাখা যাবে না।' : 'Site name cannot be empty.';
+    }
+    if (target.logoUrl.trim() && !isSafeImageUrl(target.logoUrl)) {
+      return bn
+        ? 'লোগো ইমেজ URL অবশ্যই https:// দিয়ে শুরু হতে হবে অথবা /assets/... হতে হবে।'
+        : 'Logo URL must start with https:// or be a valid /path.';
+    }
+    if (target.supportUrl.trim() && !isSafeHttpsUrl(target.supportUrl)) {
+      return bn
+        ? 'সাপোর্ট লিংক অবশ্যই https:// দিয়ে শুরু হতে হবে।'
+        : 'Support link must start with https://.';
+    }
+    for (let i = 0; i < target.paymentMethodsConfig.length; i++) {
+      const ch = target.paymentMethodsConfig[i];
+      if (!ch.name.trim()) {
+        return bn
+          ? `পেমেন্ট মাধ্যম #${i + 1}-এর নাম দিন।`
+          : `Payment method #${i + 1} needs a name.`;
+      }
+      if (!Number.isFinite(ch.minAmount) || ch.minAmount < 0.5) {
+        return bn
+          ? `${ch.name}-এর সর্বনিম্ন পরিমাণ কমপক্ষে 0.5 USD দিন।`
+          : `${ch.name} minimum amount must be at least 0.5 USD.`;
+      }
+    }
+    for (let i = 0; i < target.heroSlides.length; i++) {
+      const slide = target.heroSlides[i];
+      if (!slide.headline.trim()) {
+        return bn
+          ? `স্লাইড #${i + 1}-এর শিরোনাম (Headline) লিখুন।`
+          : `Slide #${i + 1} needs a headline.`;
+      }
+      if (slide.imageUrl.trim() && !isSafeImageUrl(slide.imageUrl)) {
+        return bn
+          ? `স্লাইড #${i + 1}-এর ছবি URL অবশ্যই https:// দিয়ে শুরু হতে হবে অথবা /assets/... হতে হবে।`
+          : `Slide #${i + 1} image URL must start with https:// or /path.`;
+      }
+    }
+    return null;
+  };
+
+  const handleSaveDraft = async (
+    nextDraft?: Omit<PlatformConfig, 'updatedAt'>
+  ): Promise<boolean> => {
+    const rawTarget = nextDraft ?? draft;
+    const normalizedTarget: Omit<PlatformConfig, 'updatedAt'> = {
+      ...rawTarget,
+      siteName: rawTarget.siteName.trim(),
+      logoText: (rawTarget.logoText.trim() || 'IEP').slice(0, 4).toUpperCase(),
+      logoUrl: rawTarget.logoUrl.trim(),
+      supportUrl: rawTarget.supportUrl.trim(),
+      minDeposit: Math.max(1, Number(rawTarget.minDeposit) || 1),
+      minWithdraw: Math.max(1, Number(rawTarget.minWithdraw) || 5),
+      orderExpiryMinutes: Math.min(120, Math.max(5, Math.round(Number(rawTarget.orderExpiryMinutes) || 15))),
+      welcomeBonus: Math.max(0, roundMoney(Number(rawTarget.welcomeBonus) || 0)),
+      dailyCheckInBonus: Math.max(0, roundMoney(Number(rawTarget.dailyCheckInBonus) || 0)),
+      defaultBonusRate: Math.min(100, Math.max(0, roundMoney(Number(rawTarget.defaultBonusRate) || 0))),
+      referralOfferText: (rawTarget.referralOfferText ?? '').trim().slice(0, 120),
+      paymentMethodsConfig: rawTarget.paymentMethodsConfig.map((m) => ({
+        ...m,
+        name: m.name.trim(),
+        accountAddress: m.accountAddress.trim(),
+        instruction: m.instruction.trim(),
+        minAmount: Math.max(0.5, Number(m.minAmount) || 1),
+        feePercent: Math.min(50, Math.max(0, Number(m.feePercent) || 0)),
+      })),
+      heroSlides: rawTarget.heroSlides.map((s) => ({
+        ...s,
+        headline: s.headline.trim(),
+        sub: s.sub.trim(),
+        cta: s.cta.trim(),
+        imageUrl: s.imageUrl.trim(),
+      })),
+    };
+
+    const validationError = validateConfigDraft(normalizedTarget);
+    if (validationError) {
+      setPanelError(validationError);
+      setPanelSuccess(null);
+      return false;
+    }
+
+    forceSyncNextConfigRef.current = true;
+    const ok = await runAction(
+      'save_config',
+      () => onSaveConfig(normalizedTarget),
+      bn ? 'পরিবর্তনগুলো সফলভাবে সংরক্ষিত হয়েছে।' : 'Settings saved successfully.'
+    );
+    if (ok) {
+      lastSyncedSnapshotRef.current = serializeConfigWithoutTimestamp(normalizedTarget);
+      setDraft(normalizedTarget);
+      forceSyncNextConfigRef.current = false;
+    } else {
+      forceSyncNextConfigRef.current = false;
+    }
+    return ok;
+  };
+
+  const discardConfigChanges = () => {
+    const { updatedAt: _u, ...rest } = config;
+    setDraft(rest);
+    lastSyncedSnapshotRef.current = savedSnapshot;
+    setNewChannel(null);
+    setEditingChannelId(null);
+    setPanelError(null);
+    setPanelSuccess(bn ? 'অসংরক্ষিত পরিবর্তন বাতিল করা হয়েছে।' : 'Unsaved changes discarded.');
+  };
+
+  const requestLockOrExit = (action: 'lock' | 'exit') => {
+    if (isConfigDirty) {
+      setPendingLeaveAction(action);
+      return;
+    }
+    if (action === 'lock') {
+      void onLockPanel();
+    } else {
+      onClose();
     }
   };
 
@@ -328,9 +618,12 @@ export function AdminPanelModal({
   };
 
   const addSlide = () => {
-    if (draft.heroSlides.length >= 6) return;
+    if (draft.heroSlides.length >= 8) return;
+    setPanelError(null);
+    setPanelSuccess(null);
+    const id = createEntityId('slide');
     const nextSlide: HeroSlideConfig = {
-      id: createEntityId('slide'),
+      id,
       headline: bn ? 'নতুন অফার ব্যানার' : 'NEW PROMO BANNER',
       sub: bn
         ? 'আজকের বিশেষ প্যাকেজ অর্ডার সম্পন্ন করে অতিরিক্ত বোনাস নিন।'
@@ -339,10 +632,17 @@ export function AdminPanelModal({
       action: 'buy',
       imageUrl: '',
     };
-    setDraft((prev) => ({ ...prev, heroSlides: [...prev.heroSlides, nextSlide] }));
+    setDraft((prev) => {
+      const nextSlides = [...prev.heroSlides, nextSlide];
+      setPreviewSlideIdx(nextSlides.length - 1);
+      return { ...prev, heroSlides: nextSlides };
+    });
+    setLastAddedSlideId(id);
   };
 
   const seedDefaultSlides = () => {
+    setPanelError(null);
+    setPanelSuccess(null);
     setDraft((prev) => ({
       ...prev,
       heroSlides: [
@@ -365,13 +665,15 @@ export function AdminPanelModal({
         {
           id: 'slide_3',
           headline: 'INVITE & GROW TEAM',
-          sub: 'আপনার রেফারেল কোড বন্ধুদের সাথে শেয়ার করে নিজস্ব MyTeam গড়ে তুলুন।',
+          sub: 'আপনার রেফারেল কোড বন্ধুদের সাথে শেয়ার করে নিজস্ব আমার টিম গড়ে তুলুন।',
           cta: 'টিম দেখুন',
           action: 'team',
           imageUrl: '',
         },
       ],
     }));
+    setPreviewSlideIdx(0);
+    setLastAddedSlideId('slide_1');
   };
 
   const totalRefPercent = roundMoney(
@@ -412,7 +714,10 @@ export function AdminPanelModal({
                 <button
                   key={item.key}
                   type="button"
-                  onClick={() => setTab(item.key)}
+                  onClick={() => {
+                    setTab(item.key);
+                    setPanelError(null);
+                  }}
                   className={`w-full flex items-center justify-between rounded-xl px-3.5 min-h-[44px] text-sm font-semibold transition-colors cursor-pointer ${
                     active
                       ? 'bg-[#0F8C6C] text-white'
@@ -442,7 +747,7 @@ export function AdminPanelModal({
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
-              onClick={onLockPanel}
+              onClick={() => requestLockOrExit('lock')}
               className="min-h-[40px] rounded-xl bg-[#F4C553]/18 hover:bg-[#F4C553]/28 border border-[#F4C553]/35 text-xs font-bold text-[#FDE08D] flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
             >
               <Lock className="h-3.5 w-3.5" />
@@ -450,10 +755,11 @@ export function AdminPanelModal({
             </button>
             <button
               type="button"
-              onClick={onClose}
-              className="min-h-[40px] rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold text-white transition-colors cursor-pointer"
+              onClick={() => requestLockOrExit('exit')}
+              className="min-h-[40px] rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold text-white inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
             >
-              {bn ? 'ফিরে যান' : 'Exit'}
+              <Home className="h-3.5 w-3.5" />
+              <span>{bn ? 'সাইটে যান' : 'Site'}</span>
             </button>
           </div>
         </div>
@@ -468,11 +774,16 @@ export function AdminPanelModal({
             <h2 className="text-base sm:text-lg font-extrabold text-[#10231D] truncate">
               {navItems.find((i) => i.key === tab)?.label}
             </h2>
+            {isConfigDirty && (
+              <span className="hidden sm:inline-flex items-center gap-1 rounded-lg bg-[#FFFBEB] border border-[#FDE68A] px-2 py-0.5 text-[11px] font-bold text-[#92400E]">
+                {bn ? 'অসংরক্ষিত' : 'Unsaved'}
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={onLockPanel}
+              onClick={() => requestLockOrExit('lock')}
               className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#FFF6DF] hover:bg-[#FEECC1] px-3 text-xs font-bold text-[#6E4403] cursor-pointer"
             >
               <Lock className="h-3.5 w-3.5" />
@@ -480,12 +791,12 @@ export function AdminPanelModal({
             </button>
             <button
               type="button"
-              onClick={onClose}
-              aria-label="Close"
+              onClick={() => requestLockOrExit('exit')}
+              aria-label={bn ? 'মূল সাইটে যান' : 'Open User Site'}
               className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#ECF5F1] hover:bg-[#DFECE6] px-3 text-xs font-bold text-[#10231D] cursor-pointer"
             >
-              <X className="h-4 w-4" />
-              <span className="hidden sm:inline">{bn ? 'বন্ধ করুন' : 'Close'}</span>
+              <Home className="h-3.5 w-3.5 text-[#0B6B53]" />
+              <span>{bn ? 'মূল সাইট' : 'User Site'}</span>
             </button>
           </div>
         </header>
@@ -499,7 +810,10 @@ export function AdminPanelModal({
               <button
                 key={item.key}
                 type="button"
-                onClick={() => setTab(item.key)}
+                onClick={() => {
+                  setTab(item.key);
+                  setPanelError(null);
+                }}
                 className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3 min-h-[38px] text-xs font-bold whitespace-nowrap transition-colors cursor-pointer ${
                   active ? 'bg-[#0B6B53] text-white' : 'bg-[#F3F8F6] text-[#415750]'
                 }`}
@@ -517,8 +831,120 @@ export function AdminPanelModal({
         </div>
 
         {/* Scrollable Workspace */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-6 pb-safe">
+        <div className="flex-1 overflow-y-auto p-4 sm:p-6 pb-24">
           <div className="max-w-5xl mx-auto space-y-5">
+            {pendingLeaveAction && (
+              <div
+                role="alertdialog"
+                aria-label={bn ? 'অসংরক্ষিত পরিবর্তন নিশ্চিতকরণ' : 'Unsaved Changes Confirmation'}
+                className="rounded-2xl bg-[#FFFBEB] border-2 border-[#F59E0B] p-4 shadow-md space-y-3"
+              >
+                <div className="flex items-start gap-2.5">
+                  <AlertCircle className="h-5 w-5 text-[#B45309] shrink-0 mt-0.5" />
+                  <div className="text-xs sm:text-sm text-[#78350F] leading-relaxed">
+                    <p className="font-extrabold">
+                      {bn
+                        ? 'আপনার অসংরক্ষিত পরিবর্তন রয়েছে!'
+                        : 'You have unsaved changes!'}
+                    </p>
+                    <p className="mt-0.5 font-medium">
+                      {pendingLeaveAction === 'lock'
+                        ? bn
+                          ? 'সংরক্ষণ না করে লক করলে আপনার সাম্প্রতিক পরিবর্তন (যেমন স্লাইড বা রেট) মুছে যাবে।'
+                          : 'Locking without saving will discard your recent edits (such as slides or payment settings).'
+                        : bn
+                        ? 'সংরক্ষণ না করে মূল সাইটে গেলে আপনার সাম্প্রতিক পরিবর্তনগুলো মুছে যাবে।'
+                        : 'Leaving to the main site without saving will discard your recent edits.'}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPendingLeaveAction(null)}
+                    className="min-h-[38px] rounded-xl bg-white border border-[#E5D5A6] px-3.5 text-xs font-bold text-[#415750] cursor-pointer"
+                  >
+                    {bn ? 'থাকুন' : 'Stay'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const action = pendingLeaveAction;
+                      setPendingLeaveAction(null);
+                      discardConfigChanges();
+                      if (action === 'lock') {
+                        void onLockPanel();
+                      } else {
+                        onClose();
+                      }
+                    }}
+                    className="min-h-[38px] rounded-xl bg-[#FEF2F2] hover:bg-[#FEE2E2] px-3.5 text-xs font-bold text-[#B42318] cursor-pointer"
+                  >
+                    {bn ? 'সেভ ছাড়াই এগিয়ে যান' : 'Discard & Continue'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyKey === 'save_config'}
+                    onClick={async () => {
+                      const action = pendingLeaveAction;
+                      const ok = await handleSaveDraft();
+                      if (ok) {
+                        setPendingLeaveAction(null);
+                        if (action === 'lock') {
+                          void onLockPanel();
+                        } else {
+                          onClose();
+                        }
+                      }
+                    }}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#0B6B53] hover:bg-[#085743] px-4 text-xs font-bold text-white cursor-pointer"
+                  >
+                    {busyKey === 'save_config' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    <span>{bn ? 'সেভ করে এগিয়ে যান' : 'Save & Continue'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {panelError && (
+              <div
+                role="alert"
+                className="flex items-start justify-between gap-3 rounded-2xl bg-[#FEF2F2] border border-[#FECACA] px-4 py-3 text-xs sm:text-sm font-semibold text-[#991B1B]"
+              >
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span>{panelError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPanelError(null)}
+                  aria-label="Dismiss error"
+                  className="shrink-0 text-[#991B1B] hover:opacity-75 cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            )}
+
+            {panelSuccess && (
+              <div
+                role="status"
+                className="flex items-start justify-between gap-3 rounded-2xl bg-[#ECFDF5] border border-[#A7F3D0] px-4 py-3 text-xs sm:text-sm font-semibold text-[#065F46]"
+              >
+                <div className="flex items-start gap-2">
+                  <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span>{panelSuccess}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPanelSuccess(null)}
+                  aria-label="Dismiss notice"
+                  className="shrink-0 text-[#065F46] hover:opacity-75 cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            )}
             {/* KPI Summary Row */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
               <div className="rounded-2xl bg-white p-4 border border-[#E7F0EC]">
@@ -693,18 +1119,15 @@ export function AdminPanelModal({
                                 <button
                                   type="button"
                                   disabled={isBusy}
-                                  onClick={async () => {
-                                    setBusyKey(item.id);
-                                    try {
-                                      await onResolveReview(
+                                  onClick={() =>
+                                    void runAction(item.id, () =>
+                                      onResolveReview(
                                         item,
                                         'rejected',
                                         reviewNotes[item.id] ?? ''
-                                      );
-                                    } finally {
-                                      setBusyKey(null);
-                                    }
-                                  }}
+                                      )
+                                    )
+                                  }
                                   className="inline-flex min-h-[40px] items-center justify-center gap-1 rounded-xl bg-[#FEF2F2] hover:bg-[#FEE2E2] text-xs font-bold text-[#B42318] disabled:opacity-50 cursor-pointer"
                                 >
                                   <X className="h-3.5 w-3.5" />
@@ -713,18 +1136,15 @@ export function AdminPanelModal({
                                 <button
                                   type="button"
                                   disabled={isBusy}
-                                  onClick={async () => {
-                                    setBusyKey(item.id);
-                                    try {
-                                      await onResolveReview(
+                                  onClick={() =>
+                                    void runAction(item.id, () =>
+                                      onResolveReview(
                                         item,
                                         'approved',
                                         reviewNotes[item.id] ?? ''
-                                      );
-                                    } finally {
-                                      setBusyKey(null);
-                                    }
-                                  }}
+                                      )
+                                    )
+                                  }
                                   className="inline-flex min-h-[40px] items-center justify-center gap-1 rounded-xl bg-[#0B6B53] hover:bg-[#085743] text-xs font-bold text-white disabled:opacity-50 cursor-pointer"
                                 >
                                   <Check className="h-3.5 w-3.5" />
@@ -847,14 +1267,9 @@ export function AdminPanelModal({
                                   <button
                                     type="button"
                                     disabled={busyKey === `ver_${u.uid}`}
-                                    onClick={async () => {
-                                      setBusyKey(`ver_${u.uid}`);
-                                      try {
-                                        await onVerifyUserEmail(u.uid);
-                                      } finally {
-                                        setBusyKey(null);
-                                      }
-                                    }}
+                                    onClick={() =>
+                                      void runAction(`ver_${u.uid}`, () => onVerifyUserEmail(u.uid))
+                                    }
                                     className="min-h-[34px] rounded-lg bg-[#FFFBEB] hover:bg-[#FEF3C7] border border-[#FDE68A] px-2.5 text-[11px] font-bold text-[#92400E] cursor-pointer disabled:opacity-50"
                                   >
                                     {bn ? 'ইমেইল ভেরিফাই' : 'Verify Email'}
@@ -885,18 +1300,15 @@ export function AdminPanelModal({
                                 <button
                                   type="button"
                                   disabled={busyKey === `st_${u.uid}`}
-                                  onClick={async () => {
-                                    setBusyKey(`st_${u.uid}`);
-                                    try {
-                                      await onSetUserStatus(
+                                  onClick={() =>
+                                    void runAction(`st_${u.uid}`, () =>
+                                      onSetUserStatus(
                                         u.uid,
                                         suspended ? 'active' : 'suspended'
-                                      );
-                                    } finally {
-                                      setBusyKey(null);
-                                    }
-                                  }}
-                                  className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 text-[11px] font-bold cursor-pointer ${
+                                      )
+                                    )
+                                  }
+                                  className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 text-[11px] font-bold cursor-pointer disabled:opacity-50 ${
                                     suspended
                                       ? 'bg-[#ECFDF5] text-[#065F46]'
                                       : 'bg-[#FEF2F2] text-[#B42318]'
@@ -975,17 +1387,16 @@ export function AdminPanelModal({
                                   type="button"
                                   disabled={busyKey === `adj_${u.uid}` || Number(adjustAmount) <= 0}
                                   onClick={async () => {
-                                    setBusyKey(`adj_${u.uid}`);
-                                    try {
-                                      await onAdjustUserBalance(
+                                    const ok = await runAction(`adj_${u.uid}`, () =>
+                                      onAdjustUserBalance(
                                         u,
                                         adjustDir,
                                         Number(adjustAmount),
                                         adjustReason
-                                      );
+                                      )
+                                    );
+                                    if (ok) {
                                       setAdjustUid(null);
-                                    } finally {
-                                      setBusyKey(null);
                                     }
                                   }}
                                   className="min-h-[36px] rounded-lg bg-[#0B6B53] hover:bg-[#085743] disabled:opacity-50 px-4 text-xs font-bold text-white cursor-pointer"
@@ -1035,17 +1446,13 @@ export function AdminPanelModal({
                       <button
                         type="button"
                         disabled={busyKey === 'seed_pkgs'}
-                        onClick={async () => {
-                          setBusyKey('seed_pkgs');
-                          try {
-                            await onSeedDefaultPackages();
-                          } finally {
-                            setBusyKey(null);
-                          }
-                        }}
-                        className="min-h-[40px] rounded-xl bg-[#ECF5F1] hover:bg-[#DFECE6] px-3.5 text-xs font-bold text-[#0B6B53] cursor-pointer"
+                        onClick={() =>
+                          void runAction('seed_pkgs', () => onSeedDefaultPackages())
+                        }
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#ECF5F1] hover:bg-[#DFECE6] disabled:opacity-50 px-3.5 text-xs font-bold text-[#0B6B53] cursor-pointer"
                       >
-                        {bn ? 'ডিফল্ট প্যাকেজ লোড করুন' : 'Load Default Packages'}
+                        {busyKey === 'seed_pkgs' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                        <span>{bn ? 'ডিফল্ট প্যাকেজ লোড করুন' : 'Load Default Packages'}</span>
                       </button>
                     )}
                     <button
@@ -1265,17 +1672,23 @@ export function AdminPanelModal({
                         type="button"
                         disabled={busyKey === 'save_pkg' || editingPkg.amount <= 0}
                         onClick={async () => {
-                          setBusyKey('save_pkg');
-                          try {
-                            await onSavePackage(editingPkg);
+                          const ok = await runAction('save_pkg', () => onSavePackage(editingPkg));
+                          if (ok) {
                             setEditingPkg(null);
-                          } finally {
-                            setBusyKey(null);
                           }
                         }}
-                        className="min-h-[42px] rounded-xl bg-[#0B6B53] hover:bg-[#085743] px-5 text-xs font-bold text-white cursor-pointer"
+                        className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-[#0B6B53] hover:bg-[#085743] disabled:opacity-50 px-5 text-xs font-bold text-white cursor-pointer"
                       >
-                        {bn ? 'সংরক্ষণ করুন' : 'Save Package'}
+                        {busyKey === 'save_pkg' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                        <span>
+                          {busyKey === 'save_pkg'
+                            ? bn
+                              ? 'সংরক্ষণ হচ্ছে...'
+                              : 'Saving...'
+                            : bn
+                            ? 'সংরক্ষণ করুন'
+                            : 'Save Package'}
+                        </span>
                       </button>
                     </div>
                   </div>
@@ -1318,10 +1731,13 @@ export function AdminPanelModal({
                         <div className="flex items-center gap-1.5 shrink-0">
                           <button
                             type="button"
+                            disabled={busyKey === `tgl_${pkg.id}`}
                             onClick={() =>
-                              void onSavePackage({ ...pkg, enabled: !pkg.enabled })
+                              void runAction(`tgl_${pkg.id}`, () =>
+                                onSavePackage({ ...pkg, enabled: !pkg.enabled })
+                              )
                             }
-                            className={`min-h-[34px] rounded-lg px-2.5 text-[11px] font-bold cursor-pointer ${
+                            className={`min-h-[34px] rounded-lg px-2.5 text-[11px] font-bold cursor-pointer disabled:opacity-50 ${
                               pkg.enabled
                                 ? 'bg-[#ECF5F1] text-[#0B6B53]'
                                 : 'bg-[#F3F4F6] text-[#6B7280]'
@@ -1340,16 +1756,11 @@ export function AdminPanelModal({
                           <button
                             type="button"
                             disabled={busyKey === `del_${pkg.id}`}
-                            onClick={async () => {
-                              setBusyKey(`del_${pkg.id}`);
-                              try {
-                                await onDeletePackage(pkg.id);
-                              } finally {
-                                setBusyKey(null);
-                              }
-                            }}
+                            onClick={() =>
+                              void runAction(`del_${pkg.id}`, () => onDeletePackage(pkg.id))
+                            }
                             aria-label="Delete"
-                            className="flex h-[34px] w-[34px] items-center justify-center rounded-lg bg-[#FEF2F2] text-[#B42318] cursor-pointer"
+                            className="flex h-[34px] w-[34px] items-center justify-center rounded-lg bg-[#FEF2F2] text-[#B42318] disabled:opacity-50 cursor-pointer"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -1358,6 +1769,557 @@ export function AdminPanelModal({
                     ))}
                   </div>
                 )}
+              </div>
+            )}
+
+            {/* ================= 3B. REWARDS & BONUSES MANAGER ================= */}
+            {tab === 'rewards' && (
+              <div className="space-y-5">
+                {/* Global Welcome, Daily, Deposit Bonus & VIP Invite Offer */}
+                <section className="rounded-2xl bg-white border border-[#E3EEE9] p-4 sm:p-5 space-y-4">
+                  <div>
+                    <h3 className="text-sm font-extrabold text-[#10231D]">
+                      {bn
+                        ? 'গ্লোবাল বোনাস ও VIP রেফারেল অফার'
+                        : 'Global Bonuses & VIP Referral Offer'}
+                    </h3>
+                    <p className="text-xs text-[#5A6E67] mt-0.5">
+                      {bn
+                        ? 'স্বাগতম বোনাস, দৈনিক চেক-ইন, জমা বোনাস (%) এবং VIP আমন্ত্রণ কার্ডের অফার টেক্সট এখান থেকে সেট করুন।'
+                        : 'Configure Welcome bonus, Daily check-in, Deposit bonus %, and the VIP referral card offer.'}
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-[#415750] mb-1">
+                        {bn ? 'স্বাগতম বোনাস (USD)' : 'Welcome Bonus (USD)'}
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={10000}
+                        step="0.05"
+                        value={draft.welcomeBonus}
+                        onChange={(e) =>
+                          setDraft((p) => ({
+                            ...p,
+                            welcomeBonus: Math.max(0, Number(e.target.value) || 0),
+                          }))
+                        }
+                        className="w-full min-h-[42px] rounded-xl bg-[#F3F7F5] px-3 text-xs font-bold tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-[#415750] mb-1">
+                        {bn ? 'দৈনিক চেক-ইন বোনাস (USD)' : 'Daily Check-In (USD)'}
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={1000}
+                        step="0.05"
+                        value={draft.dailyCheckInBonus}
+                        onChange={(e) =>
+                          setDraft((p) => ({
+                            ...p,
+                            dailyCheckInBonus: Math.max(0, Number(e.target.value) || 0),
+                          }))
+                        }
+                        className="w-full min-h-[42px] rounded-xl bg-[#F3F7F5] px-3 text-xs font-bold tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-[#415750] mb-1">
+                        {bn ? 'জমা / ডিপোজিট বোনাস (%)' : 'Deposit Bonus (%)'}
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        step="0.1"
+                        value={draft.defaultBonusRate}
+                        onChange={(e) =>
+                          setDraft((p) => ({
+                            ...p,
+                            defaultBonusRate: Math.min(100, Math.max(0, Number(e.target.value) || 0)),
+                          }))
+                        }
+                        className="w-full min-h-[42px] rounded-xl bg-[#F3F7F5] px-3 text-xs font-bold tabular-nums"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-[#415750] mb-1">
+                      {bn
+                        ? 'VIP আমন্ত্রণ অফার টেক্সট (রেফার কার্ডের সবুজ ব্যাজে দেখাবে)'
+                        : 'VIP Invite Offer Text (shown on Referral QR card)'}
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={120}
+                      value={draft.referralOfferText}
+                      onChange={(e) =>
+                        setDraft((p) => ({ ...p, referralOfferText: e.target.value }))
+                      }
+                      placeholder={
+                        bn
+                          ? 'যেমন: প্রতি রেফারে ৫০ USD পর্যন্ত উপহার পান'
+                          : 'e.g. Get up to 50 USD VIP Referral Bonus'
+                      }
+                      className="w-full min-h-[42px] rounded-xl bg-[#F3F7F5] px-3.5 text-xs font-semibold"
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={busyKey === 'save_config'}
+                    onClick={() => void handleSaveDraft()}
+                    className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-[#0B6B53] hover:bg-[#085743] disabled:opacity-60 px-5 text-xs font-bold text-white cursor-pointer"
+                  >
+                    {busyKey === 'save_config' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    <span>
+                      {bn ? 'গ্লোবাল বোনাস ও অফার সংরক্ষণ করুন' : 'Save Global Bonus Settings'}
+                    </span>
+                  </button>
+                </section>
+
+                {/* Custom Admin Rewards & Package/Deposit Bonus CRUD */}
+                <section className="space-y-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm font-extrabold text-[#10231D]">
+                        {bn
+                          ? 'কাস্টম পুরস্কার, ডিপোজিট ও প্যাকেজ বোনাস'
+                          : 'Custom Rewards, Deposit & Package Bonuses'}
+                      </h3>
+                      <p className="text-xs text-[#5A6E67] mt-0.5">
+                        {bn
+                          ? 'এখানে তৈরি করা সব সক্রিয় পুরস্কার ইউজারদের "নতুন পুরস্কার" অপশনে সরাসরি দেখাবে।'
+                          : 'All active offers created here appear immediately inside the user "New Rewards" sheet.'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setEditingReward(emptyRewardDraft(rewards.length + 1))}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#0B6B53] hover:bg-[#085743] px-4 text-xs font-bold text-white cursor-pointer"
+                    >
+                      <Plus className="h-4 w-4" />
+                      <span>{bn ? 'নতুন পুরস্কার তৈরি' : 'Create Reward'}</span>
+                    </button>
+                  </div>
+
+                  {editingReward && (
+                    <div className="rounded-2xl bg-white border-2 border-[#0B6B53] p-4 sm:p-5 space-y-3.5">
+                      <div className="flex items-center justify-between">
+                        <h4 className="text-sm font-extrabold text-[#10231D]">
+                          {editingReward.id
+                            ? bn
+                              ? 'পুরস্কার সম্পাদনা'
+                              : 'Edit Reward Offer'
+                            : bn
+                            ? 'নতুন পুরস্কার / বোনাস অফার'
+                            : 'New Reward / Bonus Offer'}
+                        </h4>
+                        <button
+                          type="button"
+                          onClick={() => setEditingReward(null)}
+                          className="text-[#5A6E67] cursor-pointer"
+                          aria-label="Close reward editor"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="sm:col-span-2">
+                          <label className="block text-[11px] font-bold text-[#415750] mb-1">
+                            {bn ? 'পুরস্কারের শিরোনাম *' : 'Reward Title *'}
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={80}
+                            value={editingReward.title}
+                            onChange={(e) =>
+                              setEditingReward({ ...editingReward, title: e.target.value })
+                            }
+                            placeholder={
+                              bn
+                                ? 'যেমন: প্রথম ডিপোজিট ৫০$ বোনাস বা ৫ অর্ডার প্যাকেজ পুরস্কার'
+                                : 'e.g. First $50 Deposit Bonus or 5-Order Package Bonus'
+                            }
+                            className="w-full min-h-[42px] rounded-xl bg-[#F3F7F5] px-3.5 text-xs font-semibold"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-bold text-[#415750] mb-1">
+                            {bn ? 'ধরন (Category)' : 'Category'}
+                          </label>
+                          <select
+                            value={editingReward.category}
+                            onChange={(e) =>
+                              setEditingReward({
+                                ...editingReward,
+                                category: e.target.value as RewardCategory,
+                              })
+                            }
+                            className="w-full min-h-[42px] rounded-xl bg-[#F3F7F5] px-3 text-xs font-semibold"
+                          >
+                            <option value="deposit_bonus">
+                              {bn ? 'ডিপোজিট / জমা বোনাস' : 'Deposit Bonus'}
+                            </option>
+                            <option value="package_bonus">
+                              {bn ? 'প্যাকেজ অর্ডার বোনাস' : 'Package Order Bonus'}
+                            </option>
+                            <option value="milestone">
+                              {bn ? 'মাইলস্টোন পুরস্কার' : 'Milestone Reward'}
+                            </option>
+                            <option value="promo">
+                              {bn ? 'বিশেষ প্রোমো অফার' : 'Promo Offer'}
+                            </option>
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-bold text-[#415750] mb-1">
+                            {bn ? 'ক্লেইম সীমা (Frequency)' : 'Claim Frequency'}
+                          </label>
+                          <select
+                            value={editingReward.frequency}
+                            onChange={(e) =>
+                              setEditingReward({
+                                ...editingReward,
+                                frequency: e.target.value as RewardFrequency,
+                              })
+                            }
+                            className="w-full min-h-[42px] rounded-xl bg-[#F3F7F5] px-3 text-xs font-semibold"
+                          >
+                            <option value="once">
+                              {bn ? 'প্রতি অ্যাকাউন্ট একবার (Once)' : 'Once per account'}
+                            </option>
+                            <option value="daily">
+                              {bn ? 'প্রতিদিন একবার (Daily)' : 'Once per day'}
+                            </option>
+                            <option value="unlimited">
+                              {bn ? 'সীমাহীন (Unlimited)' : 'Unlimited'}
+                            </option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                        <div>
+                          <label className="block text-[11px] font-bold text-[#415750] mb-1">
+                            {bn ? 'পুরস্কার ($) *' : 'Reward (USD) *'}
+                          </label>
+                          <input
+                            type="number"
+                            min={0.01}
+                            max={100000}
+                            step="0.05"
+                            value={editingReward.rewardAmount}
+                            onChange={(e) =>
+                              setEditingReward({
+                                ...editingReward,
+                                rewardAmount: Number(e.target.value) || 0,
+                              })
+                            }
+                            className="w-full min-h-[42px] rounded-xl bg-[#F3F7F5] px-3 text-xs font-bold tabular-nums"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-bold text-[#415750] mb-1">
+                            {bn ? 'বোনাস ব্যাজ (%)' : 'Bonus Rate (%)'}
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={200}
+                            step="0.1"
+                            value={editingReward.bonusPercent}
+                            onChange={(e) =>
+                              setEditingReward({
+                                ...editingReward,
+                                bonusPercent: Math.max(0, Number(e.target.value) || 0),
+                              })
+                            }
+                            className="w-full min-h-[42px] rounded-xl bg-[#F3F7F5] px-3 text-xs font-bold tabular-nums"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-bold text-[#415750] mb-1">
+                            {bn ? 'ন্যূনতম মোট জমা ($)' : 'Min Deposit ($)'}
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            step="1"
+                            value={editingReward.minDepositRequired}
+                            onChange={(e) =>
+                              setEditingReward({
+                                ...editingReward,
+                                minDepositRequired: Math.max(0, Number(e.target.value) || 0),
+                              })
+                            }
+                            className="w-full min-h-[42px] rounded-xl bg-[#F3F7F5] px-3 text-xs font-bold tabular-nums"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-bold text-[#415750] mb-1">
+                            {bn ? 'ন্যূনতম অর্ডার সংখ্যা' : 'Min Orders'}
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            step="1"
+                            value={editingReward.minOrdersRequired}
+                            onChange={(e) =>
+                              setEditingReward({
+                                ...editingReward,
+                                minOrdersRequired: Math.max(0, Math.round(Number(e.target.value) || 0)),
+                              })
+                            }
+                            className="w-full min-h-[42px] rounded-xl bg-[#F3F7F5] px-3 text-xs font-bold tabular-nums"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div className="sm:col-span-2">
+                          <label className="block text-[11px] font-bold text-[#415750] mb-1">
+                            {bn ? 'বিবরণ (ঐচ্ছিক)' : 'Description (optional)'}
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={240}
+                            value={editingReward.description}
+                            onChange={(e) =>
+                              setEditingReward({ ...editingReward, description: e.target.value })
+                            }
+                            placeholder={
+                              bn
+                                ? 'কীভাবে এই বোনাস পাবেন তা সংক্ষেপে লিখুন'
+                                : 'Brief condition or explanation shown to users'
+                            }
+                            className="w-full min-h-[42px] rounded-xl bg-[#F3F7F5] px-3.5 text-xs"
+                          />
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] font-bold text-[#415750] mb-1">
+                              {bn ? 'ট্যাগ (HOT/VIP)' : 'Badge'}
+                            </label>
+                            <input
+                              type="text"
+                              maxLength={20}
+                              value={editingReward.badgeText}
+                              onChange={(e) =>
+                                setEditingReward({ ...editingReward, badgeText: e.target.value })
+                              }
+                              placeholder="VIP"
+                              className="w-full min-h-[42px] rounded-xl bg-[#F3F7F5] px-3 text-xs font-bold"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-bold text-[#415750] mb-1">
+                              {bn ? 'ক্রম' : 'Sort'}
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              value={editingReward.sortOrder}
+                              onChange={(e) =>
+                                setEditingReward({
+                                  ...editingReward,
+                                  sortOrder: Math.max(0, Number(e.target.value) || 0),
+                                })
+                              }
+                              className="w-full min-h-[42px] rounded-xl bg-[#F3F7F5] px-3 text-xs font-bold tabular-nums"
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                        <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={editingReward.enabled}
+                            onChange={(e) =>
+                              setEditingReward({ ...editingReward, enabled: e.target.checked })
+                            }
+                            className="h-4 w-4 accent-[#0B6B53]"
+                          />
+                          <span>{bn ? 'সক্রিয় (ইউজাররা দেখবে ও ক্লেইম করতে পারবে)' : 'Enabled'}</span>
+                        </label>
+
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setEditingReward(null)}
+                            className="min-h-[40px] rounded-xl px-4 text-xs font-semibold text-[#5A6E67] cursor-pointer"
+                          >
+                            {bn ? 'বাতিল' : 'Cancel'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={
+                              busyKey === 'save_reward' ||
+                              !editingReward.title.trim() ||
+                              editingReward.rewardAmount <= 0
+                            }
+                            onClick={async () => {
+                              const ok = await runAction('save_reward', () =>
+                                onSaveReward({
+                                  ...editingReward,
+                                  title: editingReward.title.trim(),
+                                  description: editingReward.description.trim(),
+                                  badgeText: editingReward.badgeText.trim(),
+                                })
+                              );
+                              if (ok) {
+                                setEditingReward(null);
+                              }
+                            }}
+                            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#0B6B53] hover:bg-[#085743] disabled:opacity-50 px-5 text-xs font-bold text-white cursor-pointer"
+                          >
+                            {busyKey === 'save_reward' && (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            )}
+                            <span>{bn ? 'পুরস্কার সংরক্ষণ করুন' : 'Save Reward'}</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {sortedRewards.length === 0 ? (
+                    <div className="rounded-2xl bg-white border border-[#E3EEE9] p-8 text-center space-y-2">
+                      <p className="text-sm font-bold text-[#10231D]">
+                        {bn
+                          ? 'এখনো কোনো কাস্টম পুরস্কার বা বোনাস অফার তৈরি করা হয়নি।'
+                          : 'No custom rewards or bonus offers created yet.'}
+                      </p>
+                      <p className="text-xs text-[#5A6E67]">
+                        {bn
+                          ? 'ডিপোজিট বোনাস, প্যাকেজ টাস্ক বোনাস বা মাইলস্টোন পুরস্কার যোগ করতে "+ নতুন পুরস্কার তৈরি" চাপুন।'
+                          : 'Click "Create Reward" above to add deposit bonuses, package bonuses, or promo gifts.'}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {sortedRewards.map((r) => {
+                        const catLabel =
+                          r.category === 'deposit_bonus'
+                            ? bn
+                              ? 'ডিপোজিট বোনাস'
+                              : 'Deposit Bonus'
+                            : r.category === 'package_bonus'
+                            ? bn
+                              ? 'প্যাকেজ বোনাস'
+                              : 'Package Bonus'
+                            : r.category === 'milestone'
+                            ? bn
+                              ? 'মাইলস্টোন'
+                              : 'Milestone'
+                            : bn
+                            ? 'প্রোমো'
+                            : 'Promo';
+                        const freqLabel =
+                          r.frequency === 'daily'
+                            ? bn
+                              ? 'প্রতিদিন'
+                              : 'Daily'
+                            : r.frequency === 'unlimited'
+                            ? bn
+                              ? 'সীমাহীন'
+                              : 'Unlimited'
+                            : bn
+                            ? 'একবার'
+                            : 'Once';
+                        return (
+                          <div
+                            key={r.id}
+                            className={`rounded-2xl bg-white border p-4 flex items-start justify-between gap-3 ${
+                              r.enabled ? 'border-[#E3EEE9]' : 'border-[#E5E7EB] opacity-60'
+                            }`}
+                          >
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <p className="text-sm font-extrabold text-[#10231D] truncate">
+                                  {r.title}
+                                </p>
+                                {r.badgeText && (
+                                  <span className="rounded-md bg-[#FFF6DF] px-1.5 py-0.5 text-[10px] font-extrabold text-[#8A5A03]">
+                                    {r.badgeText}
+                                  </span>
+                                )}
+                              </div>
+                              {r.description && (
+                                <p className="text-xs text-[#5A6E67] line-clamp-2">
+                                  {r.description}
+                                </p>
+                              )}
+                              <p className="font-display text-sm font-extrabold text-[#0B6B53] tabular-nums">
+                                +${formatUsd(r.rewardAmount)} USD
+                                {r.bonusPercent > 0 ? ` · ${r.bonusPercent}%` : ''}
+                              </p>
+                              <p className="text-[11px] text-[#647972] tabular-nums">
+                                {catLabel} · {freqLabel}
+                                {r.minDepositRequired > 0
+                                  ? ` · Min Dep $${formatUsd(r.minDepositRequired)}`
+                                  : ''}
+                                {r.minOrdersRequired > 0 ? ` · Min Orders ${r.minOrdersRequired}` : ''}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                disabled={busyKey === `tgl_rw_${r.id}`}
+                                onClick={() =>
+                                  void runAction(`tgl_rw_${r.id}`, () =>
+                                    onSaveReward({ ...r, enabled: !r.enabled })
+                                  )
+                                }
+                                className={`min-h-[34px] rounded-lg px-2.5 text-[11px] font-bold cursor-pointer disabled:opacity-50 ${
+                                  r.enabled
+                                    ? 'bg-[#ECF5F1] text-[#0B6B53]'
+                                    : 'bg-[#F3F4F6] text-[#6B7280]'
+                                }`}
+                              >
+                                {r.enabled ? (bn ? 'চালু' : 'On') : bn ? 'বন্ধ' : 'Off'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingReward(r)}
+                                aria-label="Edit reward"
+                                className="flex h-[34px] w-[34px] items-center justify-center rounded-lg bg-[#F3F8F6] text-[#10231D] cursor-pointer"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyKey === `del_rw_${r.id}`}
+                                onClick={() =>
+                                  void runAction(`del_rw_${r.id}`, () => onDeleteReward(r.id))
+                                }
+                                aria-label="Delete reward"
+                                className="flex h-[34px] w-[34px] items-center justify-center rounded-lg bg-[#FEF2F2] text-[#B42318] disabled:opacity-50 cursor-pointer"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
               </div>
             )}
 
@@ -1414,11 +2376,18 @@ export function AdminPanelModal({
                       <input
                         type="number"
                         min={1}
-                        value={draft.minDeposit}
+                        step="0.5"
+                        value={draft.minDeposit || ''}
                         onChange={(e) =>
                           setDraft((p) => ({
                             ...p,
-                            minDeposit: Math.max(1, Number(e.target.value) || 1),
+                            minDeposit: Number(e.target.value) || 0,
+                          }))
+                        }
+                        onBlur={() =>
+                          setDraft((p) => ({
+                            ...p,
+                            minDeposit: Math.max(1, Number(p.minDeposit) || 1),
                           }))
                         }
                         className="w-full min-h-[42px] rounded-xl bg-[#F3F7F5] px-3 text-xs font-bold tabular-nums"
@@ -1431,11 +2400,18 @@ export function AdminPanelModal({
                       <input
                         type="number"
                         min={1}
-                        value={draft.minWithdraw}
+                        step="0.5"
+                        value={draft.minWithdraw || ''}
                         onChange={(e) =>
                           setDraft((p) => ({
                             ...p,
-                            minWithdraw: Math.max(1, Number(e.target.value) || 5),
+                            minWithdraw: Number(e.target.value) || 0,
+                          }))
+                        }
+                        onBlur={() =>
+                          setDraft((p) => ({
+                            ...p,
+                            minWithdraw: Math.max(1, Number(p.minWithdraw) || 5),
                           }))
                         }
                         className="w-full min-h-[42px] rounded-xl bg-[#F3F7F5] px-3 text-xs font-bold tabular-nums"
@@ -1449,11 +2425,20 @@ export function AdminPanelModal({
                         type="number"
                         min={5}
                         max={120}
-                        value={draft.orderExpiryMinutes}
+                        value={draft.orderExpiryMinutes || ''}
                         onChange={(e) =>
                           setDraft((p) => ({
                             ...p,
-                            orderExpiryMinutes: Math.max(5, Number(e.target.value) || 15),
+                            orderExpiryMinutes: Number(e.target.value) || 0,
+                          }))
+                        }
+                        onBlur={() =>
+                          setDraft((p) => ({
+                            ...p,
+                            orderExpiryMinutes: Math.min(
+                              120,
+                              Math.max(5, Math.round(Number(p.orderExpiryMinutes) || 15))
+                            ),
                           }))
                         }
                         className="w-full min-h-[42px] rounded-xl bg-[#F3F7F5] px-3 text-xs font-bold tabular-nums"
@@ -1507,8 +2492,8 @@ export function AdminPanelModal({
                         </button>
                         <button
                           type="button"
-                          disabled={!newChannel.name.trim()}
-                          onClick={() => {
+                          disabled={!newChannel.name.trim() || busyKey === 'save_config'}
+                          onClick={async () => {
                             const updated: Omit<PlatformConfig, 'updatedAt'> = {
                               ...draft,
                               paymentMethodsConfig: [
@@ -1517,12 +2502,23 @@ export function AdminPanelModal({
                               ],
                             };
                             setDraft(updated);
-                            setNewChannel(null);
-                            void handleSaveDraft(updated);
+                            const ok = await handleSaveDraft(updated);
+                            if (ok) {
+                              setNewChannel(null);
+                            }
                           }}
-                          className="min-h-[38px] rounded-xl bg-[#0B6B53] disabled:opacity-50 px-4 text-xs font-bold text-white cursor-pointer"
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#0B6B53] disabled:opacity-50 px-4 text-xs font-bold text-white cursor-pointer"
                         >
-                          {bn ? 'যোগ ও সংরক্ষণ করুন' : 'Add & Save'}
+                          {busyKey === 'save_config' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                          <span>
+                            {busyKey === 'save_config'
+                              ? bn
+                                ? 'সংরক্ষণ হচ্ছে...'
+                                : 'Saving...'
+                              : bn
+                              ? 'যোগ ও সংরক্ষণ করুন'
+                              : 'Add & Save'}
+                          </span>
                         </button>
                       </div>
                     </div>
@@ -1584,6 +2580,9 @@ export function AdminPanelModal({
                                   const nextList = draft.paymentMethodsConfig.filter(
                                     (_, i) => i !== idx
                                   );
+                                  if (editingChannelId === ch.id) {
+                                    setEditingChannelId(null);
+                                  }
                                   setDraft((p) => ({ ...p, paymentMethodsConfig: nextList }));
                                 }}
                                 aria-label="Delete method"
@@ -1618,15 +2617,18 @@ export function AdminPanelModal({
                   type="button"
                   disabled={busyKey === 'save_config'}
                   onClick={() => void handleSaveDraft()}
-                  className="w-full min-h-[48px] rounded-xl bg-[#0B6B53] hover:bg-[#085743] disabled:opacity-60 text-sm font-bold text-white cursor-pointer"
+                  className="inline-flex w-full min-h-[48px] items-center justify-center gap-2 rounded-xl bg-[#0B6B53] hover:bg-[#085743] disabled:opacity-60 text-sm font-bold text-white cursor-pointer"
                 >
-                  {busyKey === 'save_config'
-                    ? bn
-                      ? 'সংরক্ষণ হচ্ছে...'
-                      : 'Saving...'
-                    : bn
-                    ? 'সব রেট ও পেমেন্ট মাধ্যম সংরক্ষণ করুন'
-                    : 'Save All Rates & Payment Methods'}
+                  {busyKey === 'save_config' && <Loader2 className="h-4 w-4 animate-spin" />}
+                  <span>
+                    {busyKey === 'save_config'
+                      ? bn
+                        ? 'সংরক্ষণ হচ্ছে...'
+                        : 'Saving...'
+                      : bn
+                      ? 'সব রেট ও পেমেন্ট মাধ্যম সংরক্ষণ করুন'
+                      : 'Save All Rates & Payment Methods'}
+                  </span>
                 </button>
               </div>
             )}
@@ -1770,9 +2772,18 @@ export function AdminPanelModal({
                   type="button"
                   disabled={busyKey === 'save_config'}
                   onClick={() => void handleSaveDraft()}
-                  className="w-full min-h-[48px] rounded-xl bg-[#0B6B53] hover:bg-[#085743] disabled:opacity-60 text-sm font-bold text-white cursor-pointer"
+                  className="inline-flex w-full min-h-[48px] items-center justify-center gap-2 rounded-xl bg-[#0B6B53] hover:bg-[#085743] disabled:opacity-60 text-sm font-bold text-white cursor-pointer"
                 >
-                  {bn ? 'রেফারেল সেটিংস সংরক্ষণ করুন' : 'Save Referral Settings'}
+                  {busyKey === 'save_config' && <Loader2 className="h-4 w-4 animate-spin" />}
+                  <span>
+                    {busyKey === 'save_config'
+                      ? bn
+                        ? 'সংরক্ষণ হচ্ছে...'
+                        : 'Saving...'
+                      : bn
+                      ? 'রেফারেল সেটিংস সংরক্ষণ করুন'
+                      : 'Save Referral Settings'}
+                  </span>
                 </button>
               </div>
             )}
@@ -1831,16 +2842,25 @@ export function AdminPanelModal({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-[11px] font-bold text-[#415750] mb-1">
-                        {bn ? 'লোগো ইমেজ লিংক (https:// ঐচ্ছিক)' : 'Logo Image URL (https:// optional)'}
+                        {bn
+                          ? 'লোগো ইমেজ লিংক (https:// বা /assets/...)'
+                          : 'Logo Image URL (https:// or /assets/...)'}
                       </label>
                       <input
-                        type="url"
+                        type="text"
                         maxLength={500}
                         value={draft.logoUrl}
                         onChange={(e) => setDraft((p) => ({ ...p, logoUrl: e.target.value }))}
-                        placeholder="https://example.com/logo.png"
+                        placeholder="https://example.com/logo.png অথবা /assets/logo.png"
                         className="w-full min-h-[44px] rounded-xl bg-[#F3F7F5] px-3.5 text-xs"
                       />
+                      {draft.logoUrl.trim() !== '' && !isSafeImageUrl(draft.logoUrl) && (
+                        <p className="mt-1 text-[11px] font-semibold text-[#B42318]">
+                          {bn
+                            ? 'সঠিক https:// লিংক অথবা /assets/... পাথ দিন।'
+                            : 'Enter a valid https:// URL or /assets/... path.'}
+                        </p>
+                      )}
                     </div>
                     <div>
                       <label className="block text-[11px] font-bold text-[#415750] mb-1">
@@ -1856,6 +2876,11 @@ export function AdminPanelModal({
                         placeholder="https://t.me/your_support"
                         className="w-full min-h-[44px] rounded-xl bg-[#F3F7F5] px-3.5 text-xs"
                       />
+                      {draft.supportUrl.trim() !== '' && !isSafeHttpsUrl(draft.supportUrl) && (
+                        <p className="mt-1 text-[11px] font-semibold text-[#B42318]">
+                          {bn ? 'লিংক অবশ্যই https:// দিয়ে শুরু হতে হবে।' : 'Link must start with https://.'}
+                        </p>
+                      )}
                     </div>
                   </div>
 
@@ -1925,171 +2950,315 @@ export function AdminPanelModal({
                 </section>
 
                 {/* Hero Slider Editor */}
-                <section className="rounded-2xl bg-white border border-[#E3EEE9] p-4 sm:p-5 space-y-3.5">
+                <section className="rounded-2xl bg-white border border-[#E3EEE9] p-4 sm:p-5 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-sm font-extrabold text-[#10231D]">
-                      {bn ? 'হোম স্লাইডার / ব্যানার ম্যানেজার' : 'Home Slider Manager'} (
-                      {draft.heroSlides.length}/6)
-                    </h3>
-                    <div className="flex items-center gap-2">
+                    <div>
+                      <h3 className="text-sm font-extrabold text-[#10231D]">
+                        {bn ? 'হোম স্লাইডার / ব্যানার ম্যানেজার' : 'Home Slider Manager'} (
+                        {draft.heroSlides.length}/8)
+                      </h3>
+                      <p className="text-[11px] text-[#5A6E67] mt-0.5">
+                        {bn
+                          ? 'নতুন স্লাইড যোগ, সাজানো বা ছবি পরিবর্তনের পর "স্লাইডার সংরক্ষণ করুন" বাটনে চাপ দিন।'
+                          : 'Add, reorder, or customize banners below, then click Save Slider to publish live.'}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
                       {draft.heroSlides.length === 0 && (
                         <button
                           type="button"
                           onClick={seedDefaultSlides}
-                          className="min-h-[36px] rounded-xl bg-[#ECF5F1] px-3 text-xs font-bold text-[#0B6B53] cursor-pointer"
+                          className="min-h-[36px] rounded-xl bg-[#ECF5F1] hover:bg-[#DFECE6] px-3 text-xs font-bold text-[#0B6B53] cursor-pointer"
                         >
                           {bn ? 'ডিফল্ট স্লাইড লোড' : 'Load Defaults'}
                         </button>
                       )}
                       <button
                         type="button"
-                        disabled={draft.heroSlides.length >= 6}
+                        disabled={draft.heroSlides.length >= 8}
                         onClick={addSlide}
-                        className="inline-flex min-h-[36px] items-center gap-1 rounded-xl bg-[#0B6B53] disabled:opacity-40 px-3 text-xs font-bold text-white cursor-pointer"
+                        className="inline-flex min-h-[36px] items-center gap-1 rounded-xl bg-[#0B6B53] hover:bg-[#085743] disabled:opacity-40 px-3 text-xs font-bold text-white cursor-pointer"
                       >
                         <Plus className="h-3.5 w-3.5" />
                         <span>{bn ? 'নতুন স্লাইড' : 'Add Slide'}</span>
                       </button>
+                      <button
+                        type="button"
+                        disabled={busyKey === 'save_config'}
+                        onClick={() => void handleSaveDraft()}
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-[#10231D] hover:bg-[#0B6B53] disabled:opacity-50 px-3.5 text-xs font-bold text-white cursor-pointer"
+                      >
+                        {busyKey === 'save_config' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                        <span>{bn ? 'স্লাইডার সংরক্ষণ' : 'Save Slider'}</span>
+                      </button>
                     </div>
                   </div>
 
+                  {/* Live Mini Slider Preview */}
+                  {draft.heroSlides.length > 0 && (() => {
+                    const safeIdx = Math.min(previewSlideIdx, draft.heroSlides.length - 1);
+                    const activePreview = draft.heroSlides[safeIdx];
+                    const hasImg = isSafeImageUrl(activePreview.imageUrl);
+                    return (
+                      <div className="rounded-2xl overflow-hidden border border-[#CFE5DC] bg-[#0B6B53] relative min-h-[132px] p-4 sm:p-5 text-white flex flex-col justify-between">
+                        {hasImg && (
+                          <img
+                            src={activePreview.imageUrl}
+                            alt={activePreview.headline || 'Slide preview'}
+                            className="absolute inset-0 h-full w-full object-cover opacity-30 pointer-events-none"
+                          />
+                        )}
+                        <div className="relative z-10 max-w-md space-y-1">
+                          <div className="flex items-center gap-2">
+                            <span className="rounded-md bg-white/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#FDE08D]">
+                              {bn ? `লাইভ প্রিভিউ · স্লাইড #${safeIdx + 1}` : `Live Preview · Slide #${safeIdx + 1}`}
+                            </span>
+                          </div>
+                          <p className="font-display text-base sm:text-lg font-extrabold leading-snug">
+                            {activePreview.headline || (bn ? 'শিরোনাম লিখুন...' : 'Headline preview...')}
+                          </p>
+                          <p className="text-xs text-emerald-50/90 line-clamp-2">
+                            {activePreview.sub || (bn ? 'ব্যানার বিবরণ এখানে দেখাবে' : 'Banner subtitle will appear here')}
+                          </p>
+                          <span className="inline-block mt-1 rounded-lg bg-white text-[#0B6B53] px-3 py-1 text-[11px] font-extrabold">
+                            {activePreview.cta || (bn ? 'বিস্তারিত' : 'Open')}
+                          </span>
+                        </div>
+
+                        {draft.heroSlides.length > 1 && (
+                          <div className="relative z-10 flex items-center gap-1.5 mt-3">
+                            {draft.heroSlides.map((s, dotIdx) => (
+                              <button
+                                key={s.id}
+                                type="button"
+                                onClick={() => setPreviewSlideIdx(dotIdx)}
+                                aria-label={`Preview slide ${dotIdx + 1}`}
+                                className={`h-2 rounded-full transition-all cursor-pointer ${
+                                  dotIdx === safeIdx ? 'w-5 bg-[#FDE08D]' : 'w-2 bg-white/40 hover:bg-white/70'
+                                }`}
+                              />
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
                   {draft.heroSlides.length === 0 ? (
-                    <p className="text-xs text-[#5A6E67] py-4 text-center">
-                      {bn
-                        ? 'বর্তমানে ডিফল্ট স্লাইডার চালু আছে। কাস্টমাইজ করতে "ডিফল্ট স্লাইড লোড" বা "+ নতুন স্লাইড" চাপুন।'
-                        : 'Default slides are active. Click "Load Defaults" or "Add Slide" to customize.'}
-                    </p>
+                    <div className="rounded-xl bg-[#F5F9F7] border border-dashed border-[#CBE0D7] py-6 px-4 text-center space-y-2">
+                      <p className="text-xs font-semibold text-[#415750]">
+                        {bn
+                          ? 'বর্তমানে বিল্ট-ইন ডিফল্ট স্লাইডার চালু আছে।'
+                          : 'Default built-in hero slides are currently active.'}
+                      </p>
+                      <p className="text-[11px] text-[#5A6E67]">
+                        {bn
+                          ? 'নিজের মতো ব্যানার তৈরি করতে "ডিফল্ট স্লাইড লোড" অথবা "+ নতুন স্লাইড" বাটনে চাপ দিন।'
+                          : 'Click "Load Defaults" or "Add Slide" above to customize your home banners.'}
+                      </p>
+                    </div>
                   ) : (
                     <div className="space-y-3">
-                      {draft.heroSlides.map((slide, idx) => (
-                        <div
-                          key={slide.id}
-                          className="rounded-xl bg-[#F5F9F7] border border-[#E2ECE8] p-3.5 space-y-2.5"
-                        >
-                          <div className="flex items-center justify-between">
-                            <span className="text-xs font-extrabold text-[#0B6B53]">
-                              {bn ? `স্লাইড #${idx + 1}` : `Slide #${idx + 1}`}
-                            </span>
-                            <div className="flex items-center gap-1">
-                              <button
-                                type="button"
-                                disabled={idx === 0}
-                                onClick={() => moveSlide(idx, -1)}
-                                className="flex h-7 w-7 items-center justify-center rounded-lg bg-white text-[#10231D] disabled:opacity-35 cursor-pointer"
-                              >
-                                <ArrowUp className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={idx === draft.heroSlides.length - 1}
-                                onClick={() => moveSlide(idx, 1)}
-                                className="flex h-7 w-7 items-center justify-center rounded-lg bg-white text-[#10231D] disabled:opacity-35 cursor-pointer"
-                              >
-                                <ArrowDown className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
+                      {draft.heroSlides.map((slide, idx) => {
+                        const isNewlyAdded = lastAddedSlideId === slide.id;
+                        const hasUrlInput = slide.imageUrl.trim() !== '';
+                        const validUrl = !hasUrlInput || isSafeImageUrl(slide.imageUrl);
+                        return (
+                          <div
+                            key={slide.id}
+                            onClick={() => setPreviewSlideIdx(idx)}
+                            className={`rounded-xl bg-[#F5F9F7] border p-3.5 space-y-2.5 transition-colors ${
+                              isNewlyAdded
+                                ? 'border-2 border-[#0B6B53] bg-[#EFF8F4]'
+                                : 'border-[#E2ECE8]'
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <span className="text-xs font-extrabold text-[#0B6B53]">
+                                  {bn ? `স্লাইড #${idx + 1}` : `Slide #${idx + 1}`}
+                                </span>
+                                {isNewlyAdded && (
+                                  <span className="rounded-md bg-[#0B6B53] px-2 py-0.5 text-[10px] font-bold text-white">
+                                    {bn ? 'নতুন স্লাইড' : 'New'}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={idx === 0}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    moveSlide(idx, -1);
+                                    setPreviewSlideIdx(Math.max(0, idx - 1));
+                                  }}
+                                  aria-label="Move slide up"
+                                  className="flex h-7 w-7 items-center justify-center rounded-lg bg-white text-[#10231D] disabled:opacity-35 cursor-pointer"
+                                >
+                                  <ArrowUp className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={idx === draft.heroSlides.length - 1}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    moveSlide(idx, 1);
+                                    setPreviewSlideIdx(Math.min(draft.heroSlides.length - 1, idx + 1));
+                                  }}
+                                  aria-label="Move slide down"
+                                  className="flex h-7 w-7 items-center justify-center rounded-lg bg-white text-[#10231D] disabled:opacity-35 cursor-pointer"
+                                >
+                                  <ArrowDown className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={draft.heroSlides.length >= 8}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    const copyId = createEntityId('slide');
+                                    setDraft((p) => {
+                                      const next = [...p.heroSlides];
+                                      next.splice(idx + 1, 0, { ...slide, id: copyId });
+                                      return { ...p, heroSlides: next };
+                                    });
+                                    setLastAddedSlideId(copyId);
+                                    setPreviewSlideIdx(idx + 1);
+                                  }}
+                                  title={bn ? 'ডুপ্লিকেট করুন' : 'Duplicate slide'}
+                                  aria-label="Duplicate slide"
+                                  className="flex h-7 w-7 items-center justify-center rounded-lg bg-white text-[#0B6B53] disabled:opacity-35 cursor-pointer"
+                                >
+                                  <Copy className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setDraft((p) => {
+                                      const next = p.heroSlides.filter((_, i) => i !== idx);
+                                      setPreviewSlideIdx((cur) => Math.max(0, Math.min(cur, next.length - 1)));
+                                      return { ...p, heroSlides: next };
+                                    });
+                                    if (lastAddedSlideId === slide.id) {
+                                      setLastAddedSlideId(null);
+                                    }
+                                  }}
+                                  aria-label="Delete slide"
+                                  className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#FEF2F2] text-[#B42318] cursor-pointer"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <input
+                                type="text"
+                                maxLength={80}
+                                value={slide.headline}
+                                onChange={(e) =>
                                   setDraft((p) => ({
                                     ...p,
-                                    heroSlides: p.heroSlides.filter((_, i) => i !== idx),
+                                    heroSlides: p.heroSlides.map((s, i) =>
+                                      i === idx ? { ...s, headline: e.target.value } : s
+                                    ),
                                   }))
                                 }
-                                className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#FEF2F2] text-[#B42318] cursor-pointer"
+                                placeholder={bn ? 'শিরোনাম (অবশ্যই দিন)' : 'Headline (required)'}
+                                className="min-h-[40px] rounded-lg bg-white px-3 text-xs font-bold border border-[#DCE7E2]"
+                              />
+                              <input
+                                type="text"
+                                maxLength={40}
+                                value={slide.cta}
+                                onChange={(e) =>
+                                  setDraft((p) => ({
+                                    ...p,
+                                    heroSlides: p.heroSlides.map((s, i) =>
+                                      i === idx ? { ...s, cta: e.target.value } : s
+                                    ),
+                                  }))
+                                }
+                                placeholder={bn ? 'বাটন টেক্সট' : 'Button text'}
+                                className="min-h-[40px] rounded-lg bg-white px-3 text-xs border border-[#DCE7E2]"
+                              />
+                              <input
+                                type="text"
+                                maxLength={200}
+                                value={slide.sub}
+                                onChange={(e) =>
+                                  setDraft((p) => ({
+                                    ...p,
+                                    heroSlides: p.heroSlides.map((s, i) =>
+                                      i === idx ? { ...s, sub: e.target.value } : s
+                                    ),
+                                  }))
+                                }
+                                placeholder={bn ? 'বিবরণ' : 'Subtitle'}
+                                className="min-h-[40px] rounded-lg bg-white px-3 text-xs border border-[#DCE7E2] sm:col-span-2"
+                              />
+                              <select
+                                value={slide.action}
+                                onChange={(e) =>
+                                  setDraft((p) => ({
+                                    ...p,
+                                    heroSlides: p.heroSlides.map((s, i) =>
+                                      i === idx
+                                        ? { ...s, action: e.target.value as HeroSlideAction }
+                                        : s
+                                    ),
+                                  }))
+                                }
+                                className="min-h-[40px] rounded-lg bg-white px-3 text-xs font-semibold border border-[#DCE7E2]"
                               >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
+                                <option value="buy">{bn ? 'লক্ষ্য: কিনুন ট্যাব' : 'Target: Buy'}</option>
+                                <option value="deposit">
+                                  {bn ? 'লক্ষ্য: জমা পপআপ' : 'Target: Deposit'}
+                                </option>
+                                <option value="rewards">
+                                  {bn ? 'লক্ষ্য: পুরস্কার' : 'Target: Rewards'}
+                                </option>
+                                <option value="team">
+                                  {bn ? 'লক্ষ্য: আমার টিম' : 'Target: My Team'}
+                                </option>
+                              </select>
+                              <div className="flex items-center gap-2">
+                                <SlideImageThumb url={slide.imageUrl} />
+                                <input
+                                  type="text"
+                                  maxLength={500}
+                                  value={slide.imageUrl}
+                                  onChange={(e) =>
+                                    setDraft((p) => ({
+                                      ...p,
+                                      heroSlides: p.heroSlides.map((s, i) =>
+                                        i === idx ? { ...s, imageUrl: e.target.value } : s
+                                      ),
+                                    }))
+                                  }
+                                  placeholder={
+                                    bn
+                                      ? 'ছবি URL (https://... বা /assets/...)'
+                                      : 'Image URL (https://... or /assets/...)'
+                                  }
+                                  className={`flex-1 min-w-0 min-h-[40px] rounded-lg bg-white px-3 text-xs border ${
+                                    validUrl ? 'border-[#DCE7E2]' : 'border-[#FCA5A5]'
+                                  }`}
+                                />
+                              </div>
                             </div>
+
+                            {!validUrl && (
+                              <p className="text-[11px] font-semibold text-[#B42318]">
+                                {bn
+                                  ? 'সঠিক https:// লিংক অথবা /assets/... পাথ দিন।'
+                                  : 'Enter a valid https:// URL or /assets/... path.'}
+                              </p>
+                            )}
                           </div>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            <input
-                              type="text"
-                              maxLength={80}
-                              value={slide.headline}
-                              onChange={(e) =>
-                                setDraft((p) => ({
-                                  ...p,
-                                  heroSlides: p.heroSlides.map((s, i) =>
-                                    i === idx ? { ...s, headline: e.target.value } : s
-                                  ),
-                                }))
-                              }
-                              placeholder={bn ? 'শিরোনাম' : 'Headline'}
-                              className="min-h-[40px] rounded-lg bg-white px-3 text-xs font-bold border border-[#DCE7E2]"
-                            />
-                            <input
-                              type="text"
-                              maxLength={40}
-                              value={slide.cta}
-                              onChange={(e) =>
-                                setDraft((p) => ({
-                                  ...p,
-                                  heroSlides: p.heroSlides.map((s, i) =>
-                                    i === idx ? { ...s, cta: e.target.value } : s
-                                  ),
-                                }))
-                              }
-                              placeholder={bn ? 'বাটন টেক্সট' : 'Button text'}
-                              className="min-h-[40px] rounded-lg bg-white px-3 text-xs border border-[#DCE7E2]"
-                            />
-                            <input
-                              type="text"
-                              maxLength={200}
-                              value={slide.sub}
-                              onChange={(e) =>
-                                setDraft((p) => ({
-                                  ...p,
-                                  heroSlides: p.heroSlides.map((s, i) =>
-                                    i === idx ? { ...s, sub: e.target.value } : s
-                                  ),
-                                }))
-                              }
-                              placeholder={bn ? 'বিবরণ' : 'Subtitle'}
-                              className="min-h-[40px] rounded-lg bg-white px-3 text-xs border border-[#DCE7E2] sm:col-span-2"
-                            />
-                            <select
-                              value={slide.action}
-                              onChange={(e) =>
-                                setDraft((p) => ({
-                                  ...p,
-                                  heroSlides: p.heroSlides.map((s, i) =>
-                                    i === idx
-                                      ? { ...s, action: e.target.value as HeroSlideAction }
-                                      : s
-                                  ),
-                                }))
-                              }
-                              className="min-h-[40px] rounded-lg bg-white px-3 text-xs font-semibold border border-[#DCE7E2]"
-                            >
-                              <option value="buy">{bn ? 'লক্ষ্য: কিনুন ট্যাব' : 'Target: Buy'}</option>
-                              <option value="deposit">
-                                {bn ? 'লক্ষ্য: জমা পপআপ' : 'Target: Deposit'}
-                              </option>
-                              <option value="rewards">
-                                {bn ? 'লক্ষ্য: পুরস্কার' : 'Target: Rewards'}
-                              </option>
-                              <option value="team">{bn ? 'লক্ষ্য: MyTeam' : 'Target: Team'}</option>
-                            </select>
-                            <input
-                              type="url"
-                              maxLength={500}
-                              value={slide.imageUrl}
-                              onChange={(e) =>
-                                setDraft((p) => ({
-                                  ...p,
-                                  heroSlides: p.heroSlides.map((s, i) =>
-                                    i === idx ? { ...s, imageUrl: e.target.value } : s
-                                  ),
-                                }))
-                              }
-                              placeholder={
-                                bn ? 'ব্যানার ছবি URL (https:// ঐচ্ছিক)' : 'Image URL (https://)'
-                              }
-                              className="min-h-[40px] rounded-lg bg-white px-3 text-xs border border-[#DCE7E2]"
-                            />
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </section>
@@ -2098,9 +3267,18 @@ export function AdminPanelModal({
                   type="button"
                   disabled={busyKey === 'save_config'}
                   onClick={() => void handleSaveDraft()}
-                  className="w-full min-h-[48px] rounded-xl bg-[#0B6B53] hover:bg-[#085743] disabled:opacity-60 text-sm font-bold text-white cursor-pointer"
+                  className="inline-flex w-full min-h-[48px] items-center justify-center gap-2 rounded-xl bg-[#0B6B53] hover:bg-[#085743] disabled:opacity-60 text-sm font-bold text-white cursor-pointer"
                 >
-                  {bn ? 'ব্র্যান্ডিং ও স্লাইডার সংরক্ষণ করুন' : 'Save Branding & Slider'}
+                  {busyKey === 'save_config' && <Loader2 className="h-4 w-4 animate-spin" />}
+                  <span>
+                    {busyKey === 'save_config'
+                      ? bn
+                        ? 'সংরক্ষণ হচ্ছে...'
+                        : 'Saving...'
+                      : bn
+                      ? 'ব্র্যান্ডিং ও স্লাইডার সংরক্ষণ করুন'
+                      : 'Save Branding & Slider'}
+                  </span>
                 </button>
               </div>
             )}
@@ -2170,24 +3348,35 @@ export function AdminPanelModal({
                       busyKey === 'send_ntf' || !notifTitle.trim() || !notifBody.trim()
                     }
                     onClick={async () => {
-                      setBusyKey('send_ntf');
-                      try {
-                        await onSendNotification({
+                      const ok = await runAction('send_ntf', () =>
+                        onSendNotification({
                           targetUserId: notifTarget,
                           title: notifTitle,
                           body: notifBody,
                           kind: notifKind,
-                        });
+                        })
+                      );
+                      if (ok) {
                         setNotifTitle('');
                         setNotifBody('');
-                      } finally {
-                        setBusyKey(null);
                       }
                     }}
                     className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-[#0B6B53] hover:bg-[#085743] disabled:opacity-50 text-sm font-bold text-white cursor-pointer"
                   >
-                    <Send className="h-4 w-4" />
-                    <span>{bn ? 'নোটিফিকেশন পাঠান' : 'Send Notification'}</span>
+                    {busyKey === 'send_ntf' ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Send className="h-4 w-4" />
+                    )}
+                    <span>
+                      {busyKey === 'send_ntf'
+                        ? bn
+                          ? 'পাঠানো হচ্ছে...'
+                          : 'Sending...'
+                        : bn
+                        ? 'নোটিফিকেশন পাঠান'
+                        : 'Send Notification'}
+                    </span>
                   </button>
                 </section>
 
@@ -2211,9 +3400,12 @@ export function AdminPanelModal({
                       </div>
                       <button
                         type="button"
-                        onClick={() => void onDeleteNotification(n.id)}
+                        disabled={busyKey === `del_ntf_${n.id}`}
+                        onClick={() =>
+                          void runAction(`del_ntf_${n.id}`, () => onDeleteNotification(n.id))
+                        }
                         aria-label="Delete notification"
-                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#FEF2F2] text-[#B42318] cursor-pointer"
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#FEF2F2] text-[#B42318] disabled:opacity-50 cursor-pointer"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -2295,21 +3487,30 @@ export function AdminPanelModal({
                       </div>
                     )}
 
+                    {adminVault?.envManaged && (
+                      <div className="rounded-xl bg-[#FFFBEB] border border-[#FDE68A] px-3.5 py-2.5 text-xs font-semibold text-[#92400E]">
+                        {bn
+                          ? 'এই প্যানেলের অ্যাডমিন ইউজারনেম ও পাসওয়ার্ড সার্ভার এনভায়রনমেন্ট (ENV) থেকে নির্ধারিত আছে, এখান থেকে পরিবর্তন করা যাবে না।'
+                          : 'Admin credentials are managed via server environment variables and cannot be changed here.'}
+                      </div>
+                    )}
+
                     <div>
                       <label className="block text-xs font-bold text-[#1F352E] mb-1">
-                        {bn ? 'নতুন পাসওয়ার্ড (কমপক্ষে ৮ অক্ষর)' : 'New Password (min 8 chars)'}
+                        {bn ? 'নতুন পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর)' : 'New Password (min 6 chars)'}
                       </label>
                       <input
                         type={showVaultPass ? 'text' : 'password'}
                         maxLength={64}
+                        disabled={Boolean(adminVault?.envManaged)}
                         value={newPassInput}
                         onChange={(e) => {
                           setNewPassInput(e.target.value);
                           setAccessError(null);
                           setAccessSuccess(null);
                         }}
-                        placeholder="••••••••"
-                        className="w-full min-h-[44px] rounded-xl bg-[#F3F7F5] px-3.5 text-sm font-semibold text-[#10231D] focus:bg-white focus:outline-none border border-transparent focus:border-[#0B6B53]"
+                        placeholder="••••••"
+                        className="w-full min-h-[44px] rounded-xl bg-[#F3F7F5] px-3.5 text-sm font-semibold text-[#10231D] focus:bg-white focus:outline-none border border-transparent focus:border-[#0B6B53] disabled:opacity-60"
                       />
                     </div>
 
@@ -2320,14 +3521,15 @@ export function AdminPanelModal({
                       <input
                         type={showVaultPass ? 'text' : 'password'}
                         maxLength={64}
+                        disabled={Boolean(adminVault?.envManaged)}
                         value={confirmPassInput}
                         onChange={(e) => {
                           setConfirmPassInput(e.target.value);
                           setAccessError(null);
                           setAccessSuccess(null);
                         }}
-                        placeholder="••••••••"
-                        className="w-full min-h-[44px] rounded-xl bg-[#F3F7F5] px-3.5 text-sm font-semibold text-[#10231D] focus:bg-white focus:outline-none border border-transparent focus:border-[#0B6B53]"
+                        placeholder="••••••"
+                        className="w-full min-h-[44px] rounded-xl bg-[#F3F7F5] px-3.5 text-sm font-semibold text-[#10231D] focus:bg-white focus:outline-none border border-transparent focus:border-[#0B6B53] disabled:opacity-60"
                       />
                     </div>
 
@@ -2362,7 +3564,7 @@ export function AdminPanelModal({
 
                     <button
                       type="button"
-                      disabled={busyKey === 'update_vault'}
+                      disabled={busyKey === 'update_vault' || Boolean(adminVault?.envManaged)}
                       onClick={async () => {
                         setAccessError(null);
                         setAccessSuccess(null);
@@ -2375,11 +3577,11 @@ export function AdminPanelModal({
                           );
                           return;
                         }
-                        if (newPassInput.length < 8 || newPassInput.length > 64) {
+                        if (newPassInput.length < 6 || newPassInput.length > 64) {
                           setAccessError(
                             bn
-                              ? 'নতুন পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে।'
-                              : 'New password must be at least 8 characters.'
+                              ? 'নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।'
+                              : 'New password must be at least 6 characters.'
                           );
                           return;
                         }
@@ -2404,6 +3606,12 @@ export function AdminPanelModal({
                                 : 'Admin username and password updated successfully.'
                             );
                           }
+                        } catch (err) {
+                          if (err instanceof ApiError && err.status === 401) {
+                            onSessionExpired();
+                            return;
+                          }
+                          setAccessError(formatActionError(err));
                         } finally {
                           setBusyKey(null);
                         }
@@ -2471,12 +3679,9 @@ export function AdminPanelModal({
                       onClick={async () => {
                         const target = users.find((u) => u.uid === selectedNewAdminUid);
                         if (!target) return;
-                        setBusyKey('grant_admin');
-                        try {
-                          await onGrantAdminAccess(target);
+                        const ok = await runAction('grant_admin', () => onGrantAdminAccess(target));
+                        if (ok) {
                           setSelectedNewAdminUid('');
-                        } finally {
-                          setBusyKey(null);
                         }
                       }}
                       className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-[#0B6B53] hover:bg-[#085743] disabled:opacity-50 px-4 text-xs font-bold text-white whitespace-nowrap cursor-pointer"
@@ -2514,15 +3719,12 @@ export function AdminPanelModal({
                               <button
                                 type="button"
                                 disabled={busyKey === `revoke_${member.uid}`}
-                                onClick={async () => {
-                                  setBusyKey(`revoke_${member.uid}`);
-                                  try {
-                                    await onRevokeAdminAccess(member.uid);
-                                  } finally {
-                                    setBusyKey(null);
-                                  }
-                                }}
-                                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-[#FEF2F2] hover:bg-[#FEE2E2] px-2.5 text-xs font-bold text-[#B42318] shrink-0 cursor-pointer"
+                                onClick={() =>
+                                  void runAction(`revoke_${member.uid}`, () =>
+                                    onRevokeAdminAccess(member.uid)
+                                  )
+                                }
+                                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-[#FEF2F2] hover:bg-[#FEE2E2] disabled:opacity-50 px-2.5 text-xs font-bold text-[#B42318] shrink-0 cursor-pointer"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                                 <span>{bn ? 'সরান' : 'Remove'}</span>
@@ -2543,15 +3745,84 @@ export function AdminPanelModal({
 
                   <p className="text-[11px] text-[#647972] leading-relaxed">
                     {bn
-                      ? 'যেকোনো সময় প্যানেল তালাবদ্ধ করতে উপরের "লক করুন" বাটন চাপুন। ব্রাউজার রিফ্রেশ বা লগআউট করলেও অ্যাডমিন প্যানেল স্বয়ংক্রিয়ভাবে আবার লক হয়ে যাবে।'
-                      : 'Click "Lock" at any time to re-lock the admin vault. It also locks automatically on refresh or sign-out.'}
+                      ? 'উপরের "লক" বাটনে চাপ দিলে এই ব্রাউজারে অ্যাডমিন সেশন লক হয়ে যাবে (কোনো ডাটা মুছবে না)। সাধারণ ইউজার পেজে যেতে "মূল সাইট" বাটন ব্যবহার করুন।'
+                      : 'Click "Lock" in the header to lock this browser admin session (no data is deleted). Click "User Site" to return to the public site.'}
                   </p>
                 </div>
               </div>
             )}
           </div>
         </div>
+
+        {isConfigDirty && (
+          <div className="shrink-0 z-20 border-t border-[#D7E6E0] bg-white/95 backdrop-blur px-4 sm:px-6 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-[0_-6px_20px_-8px_rgba(11,107,83,0.16)]">
+            <div className="flex items-center gap-2 text-xs font-bold text-[#92400E]">
+              <AlertCircle className="h-4 w-4 text-[#D97706] shrink-0" />
+              <span>
+                {bn
+                  ? 'আপনার অসংরক্ষিত পরিবর্তন রয়েছে — সেভ না করলে লাইভ সাইটে যাবে না।'
+                  : 'You have unsaved changes — save to publish them live.'}
+              </span>
+            </div>
+            <div className="flex items-center justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={busyKey === 'save_config'}
+                onClick={discardConfigChanges}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#F3F7F5] hover:bg-[#E4EFEA] px-3.5 text-xs font-bold text-[#415750] disabled:opacity-50 cursor-pointer"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>{bn ? 'বাতিল' : 'Discard'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={busyKey === 'save_config'}
+                onClick={() => void handleSaveDraft()}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#0B6B53] hover:bg-[#085743] px-4 text-xs font-bold text-white disabled:opacity-50 cursor-pointer"
+              >
+                {busyKey === 'save_config' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Check className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {busyKey === 'save_config'
+                    ? bn
+                      ? 'সংরক্ষণ হচ্ছে...'
+                      : 'Saving...'
+                    : bn
+                    ? 'এখনই সংরক্ষণ করুন'
+                    : 'Save Changes'}
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
       </div>
+    </div>
+  );
+}
+
+function SlideImageThumb({ url }: { url: string }) {
+  const valid = url.trim() !== '' && isSafeImageUrl(url);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [url]);
+
+  return (
+    <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[#DCE7E2] bg-white text-[#7A8F88]">
+      {valid && !failed ? (
+        <img
+          src={url.trim()}
+          alt=""
+          onError={() => setFailed(true)}
+          className="h-full w-full object-cover"
+        />
+      ) : (
+        <ImageIcon className="h-4 w-4" />
+      )}
     </div>
   );
 }
@@ -2618,9 +3889,12 @@ function ChannelEditorFields({
             type="number"
             min={0.5}
             step="0.5"
-            value={channel.minAmount}
+            value={channel.minAmount || ''}
             onChange={(e) =>
-              onChange({ ...channel, minAmount: Math.max(0.5, Number(e.target.value) || 1) })
+              onChange({ ...channel, minAmount: Number(e.target.value) || 0 })
+            }
+            onBlur={() =>
+              onChange({ ...channel, minAmount: Math.max(0.5, Number(channel.minAmount) || 1) })
             }
             className="w-full min-h-[38px] rounded-xl bg-[#F3F7F5] px-3 text-xs font-bold tabular-nums"
           />
@@ -2634,9 +3908,15 @@ function ChannelEditorFields({
             min={0}
             max={50}
             step="0.1"
-            value={channel.feePercent}
+            value={channel.feePercent || ''}
             onChange={(e) =>
-              onChange({ ...channel, feePercent: Math.max(0, Number(e.target.value) || 0) })
+              onChange({ ...channel, feePercent: Number(e.target.value) || 0 })
+            }
+            onBlur={() =>
+              onChange({
+                ...channel,
+                feePercent: Math.min(50, Math.max(0, Number(channel.feePercent) || 0)),
+              })
             }
             className="w-full min-h-[38px] rounded-xl bg-[#F3F7F5] px-3 text-xs font-bold tabular-nums"
           />

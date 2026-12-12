@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
+  AlertCircle,
   ArrowDown,
   ArrowUp,
   Award,
@@ -8,16 +9,24 @@ import {
   ChevronDown,
   Clock,
   Copy,
+  Download,
   ExternalLink,
+  QrCode,
   Send,
+  Share2,
+  ShieldCheck,
   ShoppingBag,
+  Sparkles,
   Trash2,
   Users,
+  Wallet,
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import QRCode from 'qrcode';
 import { FAQ_ITEMS, QUICK_SUPPORT_TOPICS } from '../data/catalog';
 import { getT } from '../i18n';
+import { ApiError } from '../services/apiClient';
 import {
   DEFAULT_PAYMENT_METHODS_CONFIG,
   formatCountdown,
@@ -25,6 +34,7 @@ import {
   formatUsd,
   getTodayIsoDate,
   isSafeHttpsUrl,
+  roundMoney,
   VALIDATION_LIMITS,
   type AppNotification,
   type BuyNetwork,
@@ -32,13 +42,15 @@ import {
   type PaymentMethod,
   type PaymentProvider,
   type PlatformConfig,
+  type PlatformReward,
+  type RewardClaimSummary,
   type SupportMessage,
   type UsdtOffer,
   type UsdtOrder,
   type UserProfile,
   type WalletTransaction,
 } from '../types';
-import { ExchangeBadge } from './Illustrations';
+import { ExchangeBadge, TetherBadge } from './Illustrations';
 
 export type ActiveSheet =
   | null
@@ -139,9 +151,13 @@ interface ActionModalsProps {
   orders: UsdtOrder[];
   paymentMethods: PaymentMethod[];
   supportMessages: SupportMessage[];
+  rewards: PlatformReward[];
+  rewardClaims: Record<string, RewardClaimSummary>;
+  completedOrderCount: number;
   teamCount: number;
   nowMs: number;
   onCopyText: (value: string) => void;
+  onShowToast?: (message: string) => void;
   onSubmitDeposit: (
     amount: number,
     method: PaymentProvider,
@@ -169,9 +185,46 @@ interface ActionModalsProps {
   onDeleteMethod: (id: string) => Promise<void>;
   onSendSupport: (text: string) => Promise<void>;
   onClaimDaily: () => Promise<void>;
+  onClaimReward: (reward: PlatformReward) => Promise<void>;
   onSaveDisplayName: (displayName: string) => Promise<void>;
   onOpenSheet: (next: ActiveSheet) => void;
   onGoBuy: () => void;
+}
+
+function getChannelBadgeKind(name: string): 'binance' | 'tether' | 'okx' | 'bybit' | 'wallet' {
+  const lower = name.toLowerCase();
+  if (lower.includes('binance')) return 'binance';
+  if (lower.includes('usdt') || lower.includes('trc') || lower.includes('bep') || lower.includes('erc')) {
+    return 'tether';
+  }
+  if (lower.includes('okx')) return 'okx';
+  if (lower.includes('bybit')) return 'bybit';
+  return 'wallet';
+}
+
+function ChannelMiniIcon({ name }: { name: string }) {
+  const kind = getChannelBadgeKind(name);
+  if (kind === 'binance') {
+    return (
+      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#121619]">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M12 4L7.2 8.8L9 10.6L12 7.6L15 10.6L16.8 8.8L12 4Z" fill="#F3BA2F" />
+          <path d="M12 20L7.2 15.2L9 13.4L12 16.4L15 13.4L16.8 15.2L12 20Z" fill="#F3BA2F" />
+          <path d="M4 12L5.8 10.2L7.6 12L5.8 13.8L4 12Z" fill="#F3BA2F" />
+          <path d="M16.4 12L18.2 10.2L20 12L18.2 13.8L16.4 12Z" fill="#F3BA2F" />
+          <path d="M12 9.9L14.1 12L12 14.1L9.9 12L12 9.9Z" fill="#F3BA2F" />
+        </svg>
+      </span>
+    );
+  }
+  if (kind === 'tether') {
+    return <TetherBadge size={28} />;
+  }
+  return (
+    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#E3F2EC] text-[#0B6B53]">
+      <Wallet className="h-3.5 w-3.5" />
+    </span>
+  );
 }
 
 export function ActionModals({
@@ -184,9 +237,13 @@ export function ActionModals({
   orders,
   paymentMethods,
   supportMessages,
+  rewards,
+  rewardClaims,
+  completedOrderCount,
   teamCount,
   nowMs,
   onCopyText,
+  onShowToast,
   onSubmitDeposit,
   onCancelPendingTx,
   onSubmitWithdraw,
@@ -198,11 +255,13 @@ export function ActionModals({
   onDeleteMethod,
   onSendSupport,
   onClaimDaily,
+  onClaimReward,
   onSaveDisplayName,
   onOpenSheet,
   onGoBuy,
 }: ActionModalsProps) {
   const t = getT(lang);
+  const bn = lang === 'bn';
 
   const allEnabledChannels = useMemo(() => {
     const src =
@@ -265,20 +324,90 @@ export function ActionModals({
   const [supportDraft, setSupportDraft] = useState('');
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
-  // Settings state
   const [editName, setEditName] = useState('');
+  const [settingsErr, setSettingsErr] = useState('');
+
+  // Order / Rewards / Action error states
+  const [orderActionErr, setOrderActionErr] = useState('');
+  const [rewardErr, setRewardErr] = useState('');
+  const [qrDataUrl, setQrDataUrl] = useState('');
 
   // FAQ accordion
   const [openFaqIdx, setOpenFaqIdx] = useState<number>(0);
 
   const [busy, setBusy] = useState(false);
+  const lastSheetKeyRef = useRef<string | null>(null);
 
+  const formatModalError = (err: unknown): string => {
+    if (err instanceof ApiError) {
+      switch (err.code) {
+        case 'ACCOUNT_SUSPENDED':
+          return bn
+            ? 'আপনার একাউন্ট সাময়িকভাবে স্থগিত করা হয়েছে।'
+            : 'Your account is temporarily suspended.';
+        case 'INVALID_AMOUNT':
+          return `${t.invalidAmountMin} ${formatUsd(
+            sheet?.type === 'withdraw' ? platformConfig.minWithdraw : platformConfig.minDeposit
+          )} USD`;
+        case 'INSUFFICIENT_BALANCE':
+          return t.insufficientBalance;
+        case 'OPEN_ORDER_EXISTS':
+          return t.openOrderExistsToast;
+        case 'ALREADY_CLAIMED':
+          return bn ? 'এই বোনাসটি ইতিমধ্যে সংগৃহীত হয়েছে।' : 'This reward has already been claimed.';
+        case 'DEPOSIT_REQUIREMENT_NOT_MET':
+          return bn
+            ? 'এই পুরস্কারটি নেওয়ার জন্য প্রয়োজনীয় জমা এখনো পূরণ হয়নি।'
+            : 'Minimum total deposit requirement is not met yet.';
+        case 'ORDER_REQUIREMENT_NOT_MET':
+          return bn
+            ? 'এই পুরস্কারটি নেওয়ার জন্য প্রয়োজনীয় সম্পন্ন অর্ডার এখনো পূরণ হয়নি।'
+            : 'Completed order requirement is not met yet.';
+        case 'TOO_MANY_REQUESTS':
+          return t.authErrorTooManyRequests;
+        case 'INVALID_INPUT':
+          return bn ? 'দয়া করে সব তথ্য সঠিকভাবে পূরণ করুন।' : 'Please check all inputs and try again.';
+        default:
+          return err.message && err.message !== err.code
+            ? err.message
+            : bn
+            ? 'অনুরোধটি সম্পন্ন করা যায়নি। আবার চেষ্টা করুন।'
+            : 'Request could not be completed. Please try again.';
+      }
+    }
+    return bn ? 'নেটওয়ার্ক সমস্যা হয়েছে। আবার চেষ্টা করুন।' : 'Network error. Please try again.';
+  };
+
+  // Initialize form state ONLY when opening a different sheet (prevents 8s background poll from wiping user typing)
   useEffect(() => {
-    if (!sheet) return;
+    if (!sheet) {
+      lastSheetKeyRef.current = null;
+      return;
+    }
+
+    const sheetKey =
+      sheet.type === 'order_payment'
+        ? `order_payment:${sheet.order.id}`
+        : sheet.type === 'confirm_order'
+        ? `confirm_order:${sheet.offer.id}`
+        : sheet.type === 'tx_detail'
+        ? `tx_detail:${sheet.tx.id}`
+        : sheet.type === 'guide'
+        ? `guide:${sheet.topic}`
+        : sheet.type;
+
+    if (lastSheetKeyRef.current === sheetKey) {
+      return;
+    }
+    lastSheetKeyRef.current = sheetKey;
+
     setDepErr('');
     setWdErr('');
     setPmErr('');
     setProofErr('');
+    setSettingsErr('');
+    setOrderActionErr('');
+    setRewardErr('');
     setBusy(false);
 
     if (sheet.type === 'withdraw') {
@@ -293,15 +422,22 @@ export function ActionModals({
       setWdAmount('');
     }
     if (sheet.type === 'deposit') {
-      if (depositChannels[0] && !depositChannels.some((c) => c.name === depProvider)) {
-        setDepProvider(depositChannels[0].name);
+      const preferredDep =
+        depositChannels.find((c) => c.name === depProvider) ?? depositChannels[0];
+      if (preferredDep) {
+        setDepProvider(preferredDep.name);
+        const minCh = Math.max(platformConfig.minDeposit, preferredDep.minAmount || 1);
+        setDepAmount(String(Math.max(10, Math.ceil(minCh))));
       }
       setDepSender('');
       setDepRef('');
     }
     if (sheet.type === 'payment_methods') {
-      if (withdrawChannels[0] && !withdrawChannels.some((c) => c.name === pmProvider)) {
-        setPmProvider(withdrawChannels[0].name);
+      const binanceFirst =
+        withdrawChannels.find((c) => c.name.toLowerCase().includes('binance')) ??
+        withdrawChannels[0];
+      if (binanceFirst) {
+        setPmProvider(binanceFirst.name);
       }
     }
     if (sheet.type === 'order_payment') {
@@ -316,13 +452,46 @@ export function ActionModals({
     if (sheet.type === 'settings' && profile) {
       setEditName(profile.displayName);
     }
-  }, [sheet, paymentMethods, profile, depositChannels, withdrawChannels, buyChannels, depProvider, pmProvider]);
+  }, [
+    sheet,
+    paymentMethods,
+    profile,
+    depositChannels,
+    withdrawChannels,
+    buyChannels,
+    depProvider,
+    platformConfig.minDeposit,
+  ]);
 
   useEffect(() => {
     if (sheet?.type === 'support') {
       chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
   }, [sheet, supportMessages.length]);
+
+  const inviteUrl =
+    profile && typeof window !== 'undefined'
+      ? `${window.location.origin}/?ref=${profile.referralCode}`
+      : '';
+
+  useEffect(() => {
+    if (sheet?.type !== 'team' || !inviteUrl) return;
+    let active = true;
+    void QRCode.toDataURL(inviteUrl, {
+      width: 240,
+      margin: 1,
+      color: { dark: '#0B221D', light: '#FFFFFF' },
+    })
+      .then((url) => {
+        if (active) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (active) setQrDataUrl('');
+      });
+    return () => {
+      active = false;
+    };
+  }, [sheet?.type, inviteUrl]);
 
   const filteredOrders = useMemo(() => {
     if (orderFilter === 'all') return orders;
@@ -372,23 +541,28 @@ export function ActionModals({
   const meta = getHeaderMeta();
 
   const handleDepositSubmit = async () => {
+    const activeDepCh = getChannelInfo(depProvider);
+    const channelMin = Math.max(platformConfig.minDeposit, activeDepCh?.minAmount || 1);
     const num = Number(depAmount);
-    if (!Number.isFinite(num) || num < platformConfig.minDeposit || num > VALIDATION_LIMITS.maxAmount) {
-      setDepErr(`${t.invalidAmountMin} ${formatUsd(platformConfig.minDeposit)} USD`);
+    if (!Number.isFinite(num) || num < channelMin || num > VALIDATION_LIMITS.maxAmount) {
+      setDepErr(`${t.invalidAmountMin} ${formatUsd(channelMin)} USD`);
       return;
     }
     if (depSender.trim().length < VALIDATION_LIMITS.senderAccountMin) {
       setDepErr(t.enterSenderAccount);
       return;
     }
-    if (depRef.trim().length < VALIDATION_LIMITS.referenceMin) {
+    if (depRef.trim().length < 4) {
       setDepErr(t.enterTxHash);
       return;
     }
+    setDepErr('');
     setBusy(true);
     try {
-      await onSubmitDeposit(num, depProvider, depSender, depRef);
+      await onSubmitDeposit(num, depProvider, depSender.trim(), depRef.trim());
       onClose();
+    } catch (err) {
+      setDepErr(formatModalError(err));
     } finally {
       setBusy(false);
     }
@@ -396,9 +570,11 @@ export function ActionModals({
 
   const handleWithdrawSubmit = async () => {
     if (!profile) return;
+    const activeWdCh = getChannelInfo(wdProvider);
+    const channelMin = Math.max(platformConfig.minWithdraw, activeWdCh?.minAmount || 1);
     const num = Number(wdAmount);
-    if (!Number.isFinite(num) || num < platformConfig.minWithdraw || num > VALIDATION_LIMITS.maxAmount) {
-      setWdErr(`${t.invalidAmountMin} ${formatUsd(platformConfig.minWithdraw)} USD`);
+    if (!Number.isFinite(num) || num < channelMin || num > VALIDATION_LIMITS.maxAmount) {
+      setWdErr(`${t.invalidAmountMin} ${formatUsd(channelMin)} USD`);
       return;
     }
     if (num > profile.balance) {
@@ -409,10 +585,13 @@ export function ActionModals({
       setWdErr(t.enterDestination);
       return;
     }
+    setWdErr('');
     setBusy(true);
     try {
-      await onSubmitWithdraw(num, wdProvider, wdDest);
+      await onSubmitWithdraw(num, wdProvider, wdDest.trim());
       onClose();
+    } catch (err) {
+      setWdErr(formatModalError(err));
     } finally {
       setBusy(false);
     }
@@ -431,10 +610,13 @@ export function ActionModals({
       setProofErr(t.enterTxHash);
       return;
     }
+    setProofErr('');
     setBusy(true);
     try {
-      await onSubmitOrderProof(order, buyNetwork, proofSender, proofTxHash);
+      await onSubmitOrderProof(order, buyNetwork, proofSender.trim(), proofTxHash.trim());
       onClose();
+    } catch (err) {
+      setProofErr(formatModalError(err));
     } finally {
       setBusy(false);
     }
@@ -449,19 +631,22 @@ export function ActionModals({
       setPmErr(t.enterDestination);
       return;
     }
+    setPmErr('');
     setBusy(true);
     try {
       await onAddPaymentMethod({
         provider: pmProvider,
-        label: pmLabel,
-        accountNumber: pmNumber,
-        accountHolder: pmHolder,
+        label: pmLabel.trim(),
+        accountNumber: pmNumber.trim(),
+        accountHolder: pmHolder.trim(),
         isDefault: paymentMethods.length === 0,
       });
       setPmLabel('');
       setPmNumber('');
       setPmHolder('');
       setPmErr('');
+    } catch (err) {
+      setPmErr(formatModalError(err));
     } finally {
       setBusy(false);
     }
@@ -474,6 +659,9 @@ export function ActionModals({
     setBusy(true);
     try {
       await onSendSupport(text);
+    } catch (err) {
+      if (!customText) setSupportDraft(text);
+      onShowToast?.(formatModalError(err));
     } finally {
       setBusy(false);
     }
@@ -576,6 +764,12 @@ export function ActionModals({
 
           <p className="text-xs text-[#5A6E67] leading-relaxed">{t.confirmTakeOrderDesc}</p>
 
+          {orderActionErr && (
+            <p className="rounded-xl bg-[#FEF2F2] px-3 py-2 text-xs font-semibold text-[#B42318]">
+              {orderActionErr}
+            </p>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <button
               type="button"
@@ -588,9 +782,12 @@ export function ActionModals({
               type="button"
               disabled={busy}
               onClick={async () => {
+                setOrderActionErr('');
                 setBusy(true);
                 try {
                   await onCreateBuyOrder(sheet.offer, buyNetwork);
+                } catch (err) {
+                  setOrderActionErr(formatModalError(err));
                 } finally {
                   setBusy(false);
                 }
@@ -754,10 +951,13 @@ export function ActionModals({
                 type="button"
                 disabled={busy}
                 onClick={async () => {
+                  setProofErr('');
                   setBusy(true);
                   try {
                     await onCancelUnpaidOrder(order);
                     onClose();
+                  } catch (err) {
+                    setProofErr(formatModalError(err));
                   } finally {
                     setBusy(false);
                   }
@@ -855,6 +1055,8 @@ export function ActionModals({
                   try {
                     await onCancelPendingTx(tx);
                     onClose();
+                  } catch (err) {
+                    onShowToast?.(formatModalError(err));
                   } finally {
                     setBusy(false);
                   }
@@ -868,137 +1070,243 @@ export function ActionModals({
         );
       })()}
 
-      {/* DEPOSIT */}
+      {/* REDESIGNED DEPOSIT MODAL */}
       {sheet?.type === 'deposit' && (() => {
         const activeDepCh = getChannelInfo(depProvider);
         const depAddr = activeDepCh?.accountAddress || platformConfig.channels[depProvider] || '';
-        return (
-        <div className="space-y-4">
-          <div>
-            <p className="text-xs font-semibold text-[#415750] mb-2">{t.selectMethod}</p>
-            <div className="flex flex-wrap gap-2">
-              {depositChannels.map((ch) => (
-                <button
-                  key={ch.id}
-                  type="button"
-                  onClick={() => setDepProvider(ch.name)}
-                  className={`min-h-[38px] rounded-xl px-3 text-xs font-bold transition-colors cursor-pointer ${
-                    depProvider === ch.name
-                      ? 'bg-[#0B6B53] text-white'
-                      : 'bg-[#ECF5F1] text-[#10231D] hover:bg-[#DCECE5]'
-                  }`}
-                >
-                  {ch.name}
-                </button>
-              ))}
-            </div>
-          </div>
+        const channelMin = Math.max(platformConfig.minDeposit, activeDepCh?.minAmount || 1);
+        const parsedDep = Math.max(0, Number(depAmount) || 0);
+        const bonusRate = Math.max(0, Number(platformConfig.defaultBonusRate) || 0);
+        const bonusPreview = bonusRate > 0 ? roundMoney((parsedDep * bonusRate) / 100) : 0;
+        const totalReceive = roundMoney(parsedDep + bonusPreview);
+        const usdtRate = Math.max(0, Number(platformConfig.usdtRate) || Number(profile?.usdtRate) || 0);
+        const basePresets = [10, 25, 50, 100, 300, 500];
+        const quickAmounts =
+          channelMin > basePresets[0]
+            ? [
+                Math.ceil(channelMin),
+                Math.ceil(channelMin * 2),
+                Math.ceil(channelMin * 5),
+                Math.ceil(channelMin * 10),
+                Math.ceil(channelMin * 20),
+                Math.ceil(channelMin * 50),
+              ]
+            : basePresets;
 
-          <div className="flex items-center justify-between gap-3 rounded-2xl bg-[#ECF5F1] p-3.5">
-            <div className="min-w-0">
-              <p className="text-[11px] font-semibold text-[#5A6E67]">
-                {depProvider}
-                {activeDepCh && activeDepCh.minAmount > 0
-                  ? ` · Min $${formatUsd(Math.max(platformConfig.minDeposit, activeDepCh.minAmount))}`
-                  : ''}
-              </p>
-              <p className="text-sm font-bold text-[#10231D] break-all tabular-nums">
-                {depAddr}
-              </p>
-              {activeDepCh?.instruction && (
-                <p className="text-[11px] text-[#5A6E67] mt-0.5">{activeDepCh.instruction}</p>
+        return (
+          <div className="space-y-4">
+            {/* Network / Channel Selection Grid */}
+            <div>
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <p className="text-xs font-extrabold text-[#10231D]">{t.rechargeNetwork}</p>
+                <p className="text-[11px] text-[#647972]">{t.selectNetworkSub}</p>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {depositChannels.map((ch) => {
+                  const selected = depProvider === ch.name;
+                  return (
+                    <button
+                      key={ch.id}
+                      type="button"
+                      onClick={() => {
+                        setDepProvider(ch.name);
+                        setDepErr('');
+                      }}
+                      className={`flex flex-col items-center justify-center gap-1.5 rounded-2xl px-2.5 py-3 text-center transition-all cursor-pointer ${
+                        selected
+                          ? 'border-2 border-[#0B6B53] bg-[#E8F6F0] text-[#0B6B53] shadow-xs'
+                          : 'border border-[#DCEAE4] bg-white text-[#1F352E] hover:bg-[#F5FAF7]'
+                      }`}
+                    >
+                      <ChannelMiniIcon name={ch.name} />
+                      <span className="text-xs font-bold leading-tight truncate max-w-full">
+                        {ch.name}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Selected Receiver Address Strip */}
+            <div className="flex items-center justify-between gap-3 rounded-2xl bg-[#ECF5F1] border border-[#D4E7DE] p-3.5">
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold text-[#5A6E67]">
+                  {depProvider} · Min {formatUsd(channelMin)} USD
+                </p>
+                <p className="text-sm font-extrabold text-[#10231D] break-all tabular-nums mt-0.5">
+                  {depAddr}
+                </p>
+                {activeDepCh?.instruction && (
+                  <p className="text-[11px] text-[#5A6E67] mt-1">{activeDepCh.instruction}</p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => onCopyText(depAddr)}
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-[#0B6B53] shadow-xs cursor-pointer"
+                aria-label="Copy channel"
+              >
+                <Copy className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* 3x2 Amount Presets */}
+            <div>
+              <p className="text-xs font-extrabold text-[#10231D] mb-2">{t.selectAmountTitle}</p>
+              <div className="grid grid-cols-3 gap-2">
+                {quickAmounts.map((preset) => {
+                  const active = Math.abs(parsedDep - preset) < 0.001;
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => {
+                        setDepAmount(String(preset));
+                        setDepErr('');
+                      }}
+                      className={`min-h-[44px] rounded-xl font-display text-sm font-extrabold tabular-nums transition-all cursor-pointer ${
+                        active
+                          ? 'border-2 border-[#0B6B53] bg-[#E8F6F0] text-[#0B6B53]'
+                          : 'border border-[#DCEAE4] bg-white text-[#1F352E] hover:bg-[#F5FAF7]'
+                      }`}
+                    >
+                      ${preset}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Custom Amount Input Card */}
+            <div className="rounded-2xl border border-[#CBE4D8] bg-[#EFF8F4] p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <label htmlFor="dep-amount" className="font-extrabold text-[#10231D]">
+                  {t.enterCustomAmountTitle}
+                </label>
+                <span className="text-[11px] font-semibold text-[#5A6E67] tabular-nums">
+                  {t.limitLabel} {formatUsd(channelMin)} – {VALIDATION_LIMITS.maxAmount} USD
+                </span>
+              </div>
+              <div className="flex items-center gap-3 rounded-xl border border-[#DCEEE6] bg-white px-3.5 py-2.5 focus-within:ring-2 focus-within:ring-[#0B6B53]/30">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-2 border-[#CBE0D7] font-display text-xs font-extrabold text-[#385249]">
+                  USD
+                </span>
+                <input
+                  id="dep-amount"
+                  type="number"
+                  min={channelMin}
+                  max={VALIDATION_LIMITS.maxAmount}
+                  step="0.5"
+                  value={depAmount}
+                  onChange={(e) => {
+                    setDepAmount(e.target.value);
+                    setDepErr('');
+                  }}
+                  className="w-full min-w-0 bg-transparent font-display text-xl font-extrabold text-[#10231D] tabular-nums focus:outline-none"
+                />
+                <span className="text-sm font-bold text-[#647972] shrink-0">USD</span>
+              </div>
+            </div>
+
+            {/* 3-Column Deposit + Bonus = Total Strip */}
+            <div className="rounded-2xl border border-[#CBE4D8] bg-[#EFF8F4] p-3.5 space-y-2.5">
+              <div className="grid grid-cols-[1fr_auto_1fr_auto_1fr] items-center text-center gap-1">
+                <div className="min-w-0">
+                  <p className="text-[10px] font-semibold text-[#5A6E67] truncate">
+                    {t.depositAmountLabel}
+                  </p>
+                  <p className="mt-0.5 font-display text-xs sm:text-sm font-extrabold text-[#10231D] tabular-nums">
+                    {formatUsd(parsedDep)} USD
+                  </p>
+                </div>
+                <span className="text-sm font-extrabold text-[#5A6E67]">+</span>
+                <div className="min-w-0">
+                  <p className="text-[10px] font-semibold text-[#5A6E67] truncate">
+                    {t.bonusRateLabel} {formatUsd(bonusRate)}%
+                  </p>
+                  <p className="mt-0.5 font-display text-xs sm:text-sm font-extrabold text-[#0B6B53] tabular-nums">
+                    {formatUsd(bonusPreview)}
+                  </p>
+                </div>
+                <span className="text-sm font-extrabold text-[#5A6E67]">=</span>
+                <div className="min-w-0">
+                  <p className="text-[10px] font-semibold text-[#5A6E67] truncate">
+                    {t.totalReceiveLabel}
+                  </p>
+                  <p className="mt-0.5 font-display text-xs sm:text-sm font-extrabold text-[#0B6B53] tabular-nums">
+                    {formatUsd(totalReceive)} USD
+                  </p>
+                </div>
+              </div>
+
+              {usdtRate > 0 && (
+                <div className="flex items-center justify-between rounded-xl border border-[#DCEEE6] bg-white px-3 py-2 text-xs">
+                  <span className="text-[#5A6E67]">{t.approxRateLabel}</span>
+                  <span className="font-display font-extrabold text-[#10231D] tabular-nums">
+                    ≈ {Math.round(totalReceive * usdtRate).toLocaleString()} BDT
+                  </span>
+                </div>
               )}
             </div>
+
+            {/* Sender Account & Transaction Proof */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="dep-sender" className="block text-xs font-semibold text-[#415750] mb-1.5">
+                  {t.senderNumberLabel}
+                </label>
+                <input
+                  id="dep-sender"
+                  type="text"
+                  maxLength={VALIDATION_LIMITS.senderAccountMax}
+                  value={depSender}
+                  onChange={(e) => {
+                    setDepSender(e.target.value);
+                    setDepErr('');
+                  }}
+                  placeholder={t.senderNumberPlaceholder}
+                  className="w-full min-h-[46px] rounded-xl bg-[#F3F7F5] px-4 text-sm text-[#10231D] placeholder:text-[#869A93] focus:outline-none focus:ring-2 focus:ring-[#0B6B53]/30"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="dep-ref" className="block text-xs font-semibold text-[#415750] mb-1.5">
+                  {t.referenceLabel}
+                </label>
+                <input
+                  id="dep-ref"
+                  type="text"
+                  maxLength={VALIDATION_LIMITS.referenceMax}
+                  value={depRef}
+                  onChange={(e) => {
+                    setDepRef(e.target.value);
+                    setDepErr('');
+                  }}
+                  placeholder={t.referencePlaceholder}
+                  className="w-full min-h-[46px] rounded-xl bg-[#F3F7F5] px-4 text-sm text-[#10231D] placeholder:text-[#869A93] focus:outline-none focus:ring-2 focus:ring-[#0B6B53]/30"
+                />
+              </div>
+            </div>
+
+            {depErr && (
+              <p className="flex items-center gap-1.5 rounded-xl bg-[#FEF2F2] px-3 py-2 text-xs font-semibold text-[#B42318]">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                <span>{depErr}</span>
+              </p>
+            )}
+
+            <p className="text-[11px] text-[#5A6E67] leading-relaxed">{t.depositPendingNote}</p>
+
             <button
               type="button"
-              onClick={() => onCopyText(depAddr)}
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-[#0B6B53] cursor-pointer"
-              aria-label="Copy channel"
+              disabled={busy}
+              onClick={() => void handleDepositSubmit()}
+              className="w-full min-h-[50px] rounded-xl bg-[#0B6B53] hover:bg-[#085743] disabled:opacity-60 text-white text-sm font-bold cursor-pointer"
             >
-              <Copy className="h-4 w-4" />
+              {t.submitDeposit}
             </button>
           </div>
-
-          <div>
-            <label htmlFor="dep-amount" className="block text-xs font-semibold text-[#415750] mb-1.5">
-              {t.amountUsd}
-            </label>
-            <input
-              id="dep-amount"
-              type="number"
-              min={platformConfig.minDeposit}
-              max={VALIDATION_LIMITS.maxAmount}
-              step="0.5"
-              value={depAmount}
-              onChange={(e) => {
-                setDepAmount(e.target.value);
-                setDepErr('');
-              }}
-              className="w-full min-h-[48px] rounded-xl bg-[#F3F7F5] px-4 font-display text-base font-bold text-[#10231D] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0B6B53]/30"
-            />
-            <div className="mt-2 flex items-center gap-2">
-              {['10', '25', '50', '100'].map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  onClick={() => setDepAmount(preset)}
-                  className="flex-1 min-h-[36px] rounded-lg bg-[#F3F8F6] hover:bg-[#E2EFE9] text-xs font-bold text-[#10231D] tabular-nums cursor-pointer"
-                >
-                  ${preset}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div>
-            <label htmlFor="dep-sender" className="block text-xs font-semibold text-[#415750] mb-1.5">
-              {t.senderNumberLabel}
-            </label>
-            <input
-              id="dep-sender"
-              type="text"
-              maxLength={VALIDATION_LIMITS.senderAccountMax}
-              value={depSender}
-              onChange={(e) => {
-                setDepSender(e.target.value);
-                setDepErr('');
-              }}
-              placeholder={t.senderNumberPlaceholder}
-              className="w-full min-h-[46px] rounded-xl bg-[#F3F7F5] px-4 text-sm text-[#10231D] placeholder:text-[#869A93] focus:outline-none focus:ring-2 focus:ring-[#0B6B53]/30"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="dep-ref" className="block text-xs font-semibold text-[#415750] mb-1.5">
-              {t.referenceLabel}
-            </label>
-            <input
-              id="dep-ref"
-              type="text"
-              maxLength={VALIDATION_LIMITS.referenceMax}
-              value={depRef}
-              onChange={(e) => {
-                setDepRef(e.target.value);
-                setDepErr('');
-              }}
-              placeholder={t.referencePlaceholder}
-              className="w-full min-h-[46px] rounded-xl bg-[#F3F7F5] px-4 text-sm text-[#10231D] placeholder:text-[#869A93] focus:outline-none focus:ring-2 focus:ring-[#0B6B53]/30"
-            />
-          </div>
-
-          {depErr && <p className="text-xs font-semibold text-[#B42318]">{depErr}</p>}
-
-          <p className="text-xs text-[#5A6E67] leading-relaxed">{t.depositPendingNote}</p>
-
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void handleDepositSubmit()}
-            className="w-full min-h-[50px] rounded-xl bg-[#0B6B53] hover:bg-[#085743] disabled:opacity-60 text-white text-sm font-bold cursor-pointer"
-          >
-            {t.submitDeposit}
-          </button>
-        </div>
         );
       })()}
 
@@ -1211,9 +1519,12 @@ export function ActionModals({
                           type="button"
                           disabled={busy}
                           onClick={async () => {
+                            setOrderActionErr('');
                             setBusy(true);
                             try {
                               await onCancelUnpaidOrder(order);
+                            } catch (err) {
+                              setOrderActionErr(formatModalError(err));
                             } finally {
                               setBusy(false);
                             }
@@ -1239,9 +1550,30 @@ export function ActionModals({
         </div>
       )}
 
-      {/* PAYMENT METHODS */}
+      {/* PAYMENT METHODS — BINANCE SUPPORTED SHOWCASE + SAVED METHODS */}
       {sheet?.type === 'payment_methods' && (
         <div className="space-y-5">
+          {/* Binance Supported Featured Card */}
+          <div className="rounded-2xl bg-gradient-to-r from-[#0C211B] via-[#0B3C2F] to-[#125542] p-4 text-white shadow-md border border-[#F3BA2F]/35">
+            <div className="flex items-center gap-3.5">
+              <div className="ring-2 ring-[#F3BA2F]/60 rounded-xl shrink-0">
+                <ExchangeBadge provider="Binance" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h4 className="text-sm font-extrabold text-white">{t.binanceSupportedTitle}</h4>
+                  <span className="inline-flex items-center gap-1 rounded-md bg-[#F3BA2F] px-2 py-0.5 text-[10px] font-extrabold text-[#121619]">
+                    <ShieldCheck className="h-3 w-3" />
+                    <span>{t.binanceBadgeText}</span>
+                  </span>
+                </div>
+                <p className="mt-1 text-[11px] text-emerald-100/85 leading-relaxed">
+                  {t.binanceSupportedSub}
+                </p>
+              </div>
+            </div>
+          </div>
+
           <div className="space-y-2.5">
             <p className="text-xs font-bold text-[#415750]">{t.savedMethods}</p>
             {paymentMethods.length === 0 ? (
@@ -1254,13 +1586,16 @@ export function ActionModals({
                   key={m.id}
                   className="flex items-center justify-between gap-3 rounded-2xl bg-[#ECF5F1] p-3.5"
                 >
-                  <div className="min-w-0">
-                    <p className="text-sm font-bold text-[#10231D] truncate">
-                      {m.provider} · {m.label}
-                    </p>
-                    <p className="text-xs text-[#415750] tabular-nums truncate">
-                      {m.accountNumber} · {m.accountHolder}
-                    </p>
+                  <div className="flex items-center gap-3 min-w-0">
+                    <ChannelMiniIcon name={m.provider} />
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-[#10231D] truncate">
+                        {m.provider} · {m.label}
+                      </p>
+                      <p className="text-xs text-[#415750] tabular-nums truncate">
+                        {m.accountNumber} · {m.accountHolder}
+                      </p>
+                    </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
                     {m.isDefault ? (
@@ -1270,7 +1605,18 @@ export function ActionModals({
                     ) : (
                       <button
                         type="button"
-                        onClick={() => void onSetDefaultMethod(m.id)}
+                        disabled={busy}
+                        onClick={async () => {
+                          setPmErr('');
+                          setBusy(true);
+                          try {
+                            await onSetDefaultMethod(m.id);
+                          } catch (err) {
+                            setPmErr(formatModalError(err));
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
                         className="min-h-[34px] rounded-lg bg-white px-2.5 text-[11px] font-semibold text-[#10231D] cursor-pointer"
                       >
                         {t.setDefault}
@@ -1278,7 +1624,18 @@ export function ActionModals({
                     )}
                     <button
                       type="button"
-                      onClick={() => void onDeleteMethod(m.id)}
+                      disabled={busy}
+                      onClick={async () => {
+                        setPmErr('');
+                        setBusy(true);
+                        try {
+                          await onDeleteMethod(m.id);
+                        } catch (err) {
+                          setPmErr(formatModalError(err));
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
                       aria-label="Delete"
                       className="flex h-9 w-9 items-center justify-center rounded-lg text-[#B42318] hover:bg-[#FEF2F2] cursor-pointer"
                     >
@@ -1292,27 +1649,40 @@ export function ActionModals({
 
           <div className="space-y-3 border-t border-[#EEF4F1] pt-4">
             <p className="text-xs font-bold text-[#415750]">{t.addNewMethod}</p>
-            <div className="flex flex-wrap gap-1.5">
-              {withdrawChannels.map((ch) => (
-                <button
-                  key={ch.id}
-                  type="button"
-                  onClick={() => setPmProvider(ch.name)}
-                  className={`min-h-[36px] rounded-xl px-3 text-xs font-bold cursor-pointer ${
-                    pmProvider === ch.name
-                      ? 'bg-[#0B6B53] text-white'
-                      : 'bg-[#F3F8F6] text-[#10231D]'
-                  }`}
-                >
-                  {ch.name}
-                </button>
-              ))}
+            <div className="flex flex-wrap gap-2">
+              {withdrawChannels.map((ch) => {
+                const isBinance = ch.name.toLowerCase().includes('binance');
+                const selected = pmProvider === ch.name;
+                return (
+                  <button
+                    key={ch.id}
+                    type="button"
+                    onClick={() => {
+                      setPmProvider(ch.name);
+                      setPmErr('');
+                    }}
+                    className={`inline-flex items-center gap-1.5 min-h-[38px] rounded-xl px-3 text-xs font-bold cursor-pointer transition-colors ${
+                      selected
+                        ? 'bg-[#0B6B53] text-white shadow-xs'
+                        : isBinance
+                        ? 'bg-[#FFF8E6] text-[#10231D] border border-[#F3BA2F]/50'
+                        : 'bg-[#F3F8F6] text-[#10231D]'
+                    }`}
+                  >
+                    <ChannelMiniIcon name={ch.name} />
+                    <span>{ch.name}</span>
+                  </button>
+                );
+              })}
             </div>
             <input
               type="text"
               maxLength={VALIDATION_LIMITS.labelMax}
               value={pmLabel}
-              onChange={(e) => setPmLabel(e.target.value)}
+              onChange={(e) => {
+                setPmLabel(e.target.value);
+                setPmErr('');
+              }}
               placeholder={t.methodLabelPlaceholder}
               className="w-full min-h-[46px] rounded-xl bg-[#F3F7F5] px-4 text-sm text-[#10231D] placeholder:text-[#869A93] focus:outline-none focus:ring-2 focus:ring-[#0B6B53]/30"
             />
@@ -1320,15 +1690,27 @@ export function ActionModals({
               type="text"
               maxLength={VALIDATION_LIMITS.accountNumberMax}
               value={pmNumber}
-              onChange={(e) => setPmNumber(e.target.value)}
-              placeholder={t.accountDestPlaceholder}
+              onChange={(e) => {
+                setPmNumber(e.target.value);
+                setPmErr('');
+              }}
+              placeholder={
+                pmProvider.toLowerCase().includes('binance')
+                  ? bn
+                    ? 'আপনার Binance Pay ID / UID দিন'
+                    : 'Enter your Binance Pay ID / UID'
+                  : t.accountDestPlaceholder
+              }
               className="w-full min-h-[46px] rounded-xl bg-[#F3F7F5] px-4 text-sm text-[#10231D] placeholder:text-[#869A93] focus:outline-none focus:ring-2 focus:ring-[#0B6B53]/30"
             />
             <input
               type="text"
               maxLength={VALIDATION_LIMITS.accountHolderMax}
               value={pmHolder}
-              onChange={(e) => setPmHolder(e.target.value)}
+              onChange={(e) => {
+                setPmHolder(e.target.value);
+                setPmErr('');
+              }}
               placeholder={t.accountHolderPlaceholder}
               className="w-full min-h-[46px] rounded-xl bg-[#F3F7F5] px-4 text-sm text-[#10231D] placeholder:text-[#869A93] focus:outline-none focus:ring-2 focus:ring-[#0B6B53]/30"
             />
@@ -1464,9 +1846,17 @@ export function ActionModals({
         </div>
       )}
 
-      {/* REWARDS */}
+      {/* REWARDS — DAILY CHECK-IN, WELCOME BONUS & ADMIN-MANAGED OFFERS */}
       {sheet?.type === 'rewards' && profile && (
         <div className="space-y-3.5">
+          {rewardErr && (
+            <p className="flex items-center gap-1.5 rounded-xl bg-[#FEF2F2] px-3 py-2 text-xs font-semibold text-[#B42318]">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{rewardErr}</span>
+            </p>
+          )}
+
+          {/* Daily Check-In Card */}
           <div className="rounded-2xl bg-[#ECF5F1] p-4 space-y-3">
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -1474,105 +1864,487 @@ export function ActionModals({
                 <p className="mt-0.5 text-xs text-[#5A6E67]">{t.dailyCheckInDesc}</p>
               </div>
               <span className="font-display text-sm font-extrabold text-[#0B6B53] tabular-nums shrink-0">
-                +0.25 USD
+                +{formatUsd(platformConfig.dailyCheckInBonus)} USD
               </span>
             </div>
             <button
               type="button"
               disabled={alreadyClaimedDaily || busy}
               onClick={async () => {
+                setRewardErr('');
                 setBusy(true);
                 try {
                   await onClaimDaily();
+                } catch (err) {
+                  setRewardErr(formatModalError(err));
                 } finally {
                   setBusy(false);
                 }
               }}
               className="w-full min-h-[46px] rounded-xl bg-[#0B6B53] hover:bg-[#085743] disabled:bg-[#C6DDD3] disabled:text-[#3D5E52] text-sm font-bold text-white cursor-pointer"
             >
-              {alreadyClaimedDaily ? t.claimedToday : t.claimNow}
+              {alreadyClaimedDaily
+                ? t.claimedToday
+                : `${t.claimNow} (+${formatUsd(platformConfig.dailyCheckInBonus)} USD)`}
             </button>
           </div>
 
+          {/* Welcome Bonus Card */}
           <div className="flex items-center justify-between gap-3 rounded-2xl bg-white border border-[#E5EFEA] p-4">
             <div>
               <h4 className="text-sm font-bold text-[#10231D]">{t.welcomeBonusTitle}</h4>
-              <p className="mt-0.5 text-xs text-[#5A6E67]">{t.welcomeBonusDesc}</p>
+              <p className="mt-0.5 text-xs text-[#5A6E67]">
+                {t.welcomeBonusDesc} ({formatUsd(platformConfig.welcomeBonus)} USD)
+              </p>
             </div>
-            <span className="text-xs font-bold text-[#0B6B53] whitespace-nowrap shrink-0">
-              {t.claimed}
+            <span className="text-xs font-bold text-[#0B6B53] whitespace-nowrap shrink-0 tabular-nums">
+              {profile.welcomeBonusClaimed
+                ? t.claimed
+                : `+${formatUsd(platformConfig.welcomeBonus)} USD`}
             </span>
           </div>
-        </div>
-      )}
 
-      {/* MYTEAM */}
-      {sheet?.type === 'team' && profile && (
-        <div className="space-y-4">
-          <div className="mukta-wallet-gradient rounded-2xl p-5 text-white text-center">
-            <p className="text-xs text-emerald-100/85">{t.yourInviteCode}</p>
-            <p className="mt-1.5 font-display text-3xl font-extrabold tracking-[0.14em] tabular-nums">
-              {profile.referralCode}
-            </p>
-            <div className="mt-4 grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={() => onCopyText(profile.referralCode)}
-                className="min-h-[42px] rounded-xl bg-white text-[#0B6B53] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Copy className="h-3.5 w-3.5" />
-                <span>{t.copyCode}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  onCopyText(`${window.location.origin}/?ref=${profile.referralCode}`)
-                }
-                className="min-h-[42px] rounded-xl bg-white/15 text-white text-xs font-bold flex items-center justify-center gap-1.5 hover:bg-white/25 cursor-pointer"
-              >
-                <Copy className="h-3.5 w-3.5" />
-                <span>{t.copyLink}</span>
-              </button>
+          {/* Admin-Created Rewards & Bonus Offers */}
+          {rewards.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-[#CBE0D7] bg-[#F8FCFA] p-4 text-center text-xs text-[#5A6E67]">
+              {t.noCustomRewards}
             </div>
-          </div>
+          ) : (
+            <div className="space-y-3">
+              {rewards.map((rw) => {
+                const claim = rewardClaims[rw.id];
+                const claimCount = claim?.claimCount ?? 0;
+                const claimedToday = claim?.lastClaimedDate === todayIso;
+                const meetsDeposit = profile.totalDeposit >= rw.minDepositRequired;
+                const meetsOrders = completedOrderCount >= rw.minOrdersRequired;
+                const requirementsMet = meetsDeposit && meetsOrders;
 
-          <div className="grid grid-cols-2 gap-3">
-            <div className="rounded-2xl bg-[#ECF5F1] p-4">
-              <p className="text-xs text-[#5A6E67]">{t.invitedMembers}</p>
-              <p className="mt-1 font-display text-2xl font-extrabold text-[#10231D] tabular-nums">
-                {teamCount}
-              </p>
-            </div>
-            <div className="rounded-2xl bg-[#ECF5F1] p-4">
-              <p className="text-xs text-[#5A6E67]">{t.referredByLabel}</p>
-              <p className="mt-1 font-display text-lg font-bold text-[#10231D] truncate">
-                {profile.referredBy || t.none}
-              </p>
-            </div>
-          </div>
+                const alreadyClaimed =
+                  rw.frequency === 'once'
+                    ? claimCount > 0
+                    : rw.frequency === 'daily'
+                    ? claimedToday
+                    : rw.minOrdersRequired > 0
+                    ? claimCount >= Math.floor(completedOrderCount / rw.minOrdersRequired)
+                    : claimedToday;
 
-          {platformConfig.referralEnabled && platformConfig.referralLevels.length > 0 && (
-            <div className="rounded-2xl border border-[#E3EEE9] divide-y divide-[#EEF4F1] overflow-hidden">
-              <div className="bg-[#F5F9F7] px-4 py-2.5 text-xs font-bold text-[#10231D]">
-                {lang === 'bn' ? 'রেফারেল কমিশন লেভেল' : 'Referral Commission Levels'}
-              </div>
-              {platformConfig.referralLevels.map((lvl) => (
-                <div
-                  key={lvl.level}
-                  className="flex items-center justify-between px-4 py-2.5 text-xs"
-                >
-                  <span className="font-semibold text-[#415750]">{lvl.label}</span>
-                  <span className="font-display font-extrabold text-[#0B6B53] tabular-nums">
-                    {lvl.percent}%
-                  </span>
-                </div>
-              ))}
+                const catLabel =
+                  rw.category === 'deposit_bonus'
+                    ? bn
+                      ? 'জমা বোনাস'
+                      : 'Deposit Bonus'
+                    : rw.category === 'package_bonus'
+                    ? bn
+                      ? 'প্যাকেজ বোনাস'
+                      : 'Package Bonus'
+                    : rw.category === 'milestone'
+                    ? bn
+                      ? 'মাইলস্টোন পুরস্কার'
+                      : 'Milestone'
+                    : bn
+                    ? 'বিশেষ অফার'
+                    : 'Special Promo';
+
+                return (
+                  <div
+                    key={rw.id}
+                    className="rounded-2xl border border-[#DCEAE4] bg-white p-4 space-y-3 shadow-xs"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                          <span className="rounded-md bg-[#ECF5F1] px-2 py-0.5 text-[10px] font-bold text-[#0B6B53]">
+                            {catLabel}
+                          </span>
+                          {rw.badgeText && (
+                            <span className="rounded-md bg-[#FFF4D6] px-2 py-0.5 text-[10px] font-bold text-[#9A5B06]">
+                              {rw.badgeText}
+                            </span>
+                          )}
+                        </div>
+                        <h4 className="text-sm font-extrabold text-[#10231D]">{rw.title}</h4>
+                        {rw.description && (
+                          <p className="mt-0.5 text-xs text-[#5A6E67] leading-relaxed">
+                            {rw.description}
+                          </p>
+                        )}
+                      </div>
+                      <div className="text-right shrink-0">
+                        {rw.rewardAmount > 0 && (
+                          <p className="font-display text-sm font-extrabold text-[#0B6B53] tabular-nums">
+                            +{formatUsd(rw.rewardAmount)} USD
+                          </p>
+                        )}
+                        {rw.bonusPercent > 0 && (
+                          <p className="font-display text-xs font-bold text-[#D97706] tabular-nums">
+                            +{formatUsd(rw.bonusPercent)}%
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    {(rw.minDepositRequired > 0 || rw.minOrdersRequired > 0) && (
+                      <div className="space-y-1.5 rounded-xl bg-[#F5F9F7] p-2.5 text-[11px]">
+                        {rw.minDepositRequired > 0 && (
+                          <div>
+                            <div className="flex justify-between text-[#415750] font-semibold">
+                              <span>{t.depositProgressLabel}</span>
+                              <span className="tabular-nums">
+                                {formatUsd(Math.min(profile.totalDeposit, rw.minDepositRequired))} /{' '}
+                                {formatUsd(rw.minDepositRequired)} USD
+                              </span>
+                            </div>
+                            <div className="mt-1 h-1.5 rounded-full bg-[#DDEBE4] overflow-hidden">
+                              <div
+                                className="h-full rounded-full bg-[#0B6B53]"
+                                style={{
+                                  width: `${Math.min(
+                                    100,
+                                    (profile.totalDeposit / Math.max(0.01, rw.minDepositRequired)) * 100
+                                  )}%`,
+                                }}
+                              />
+                            </div>
+                          </div>
+                        )}
+                        {rw.minOrdersRequired > 0 && (
+                          <div>
+                            <div className="flex justify-between text-[#415750] font-semibold">
+                              <span>{t.ordersProgressLabel}</span>
+                              <span className="tabular-nums">
+                                {Math.min(completedOrderCount, rw.minOrdersRequired)} /{' '}
+                                {rw.minOrdersRequired}
+                              </span>
+                            </div>
+                            <div className="mt-1 h-1.5 rounded-full bg-[#DDEBE4] overflow-hidden">
+                              <div
+                                className="h-full rounded-full bg-[#0B6B53]"
+                                style={{
+                                  width: `${Math.min(
+                                    100,
+                                    (completedOrderCount / Math.max(1, rw.minOrdersRequired)) * 100
+                                  )}%`,
+                                }}
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {rw.rewardAmount > 0 && (
+                      <button
+                        type="button"
+                        disabled={alreadyClaimed || !requirementsMet || busy}
+                        onClick={async () => {
+                          setRewardErr('');
+                          setBusy(true);
+                          try {
+                            await onClaimReward(rw);
+                          } catch (err) {
+                            setRewardErr(formatModalError(err));
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                        className="w-full min-h-[42px] rounded-xl bg-[#0B6B53] hover:bg-[#085743] disabled:bg-[#DCECE5] disabled:text-[#4B645C] text-xs font-bold text-white cursor-pointer"
+                      >
+                        {alreadyClaimed
+                          ? rw.frequency === 'daily'
+                            ? t.claimedToday
+                            : t.claimed
+                          : !requirementsMet
+                          ? t.requirementNotMetBtn
+                          : `${t.claimNow} (+${formatUsd(rw.rewardAmount)} USD)`}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
-
-          <p className="text-xs text-[#5A6E67] leading-relaxed">{t.teamBonusInfo}</p>
         </div>
       )}
+
+      {/* VIP REFERRAL SHARE CARD + SCANNABLE QR & MY TEAM */}
+      {sheet?.type === 'team' && profile && (() => {
+        const brandLabel = (platformConfig.siteName || t.brand).toUpperCase();
+        const offerHighlight =
+          platformConfig.referralOfferText.trim() ||
+          (bn
+            ? `${formatUsd(platformConfig.welcomeBonus)} USD স্বাগত উপহার পান`
+            : `Get ${formatUsd(platformConfig.welcomeBonus)} USD Welcome Bonus`);
+
+        const handleShareLink = async () => {
+          const shareText = bn
+            ? `${platformConfig.siteName || t.brand}-এ যোগ দিন এবং ${offerHighlight}! আমার আমন্ত্রণ কোড: ${profile.referralCode}`
+            : `Join ${platformConfig.siteName || t.brand} and ${offerHighlight}! My invite code: ${profile.referralCode}`;
+          if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+            try {
+              await navigator.share({
+                title: platformConfig.siteName || t.brand,
+                text: shareText,
+                url: inviteUrl,
+              });
+              return;
+            } catch {
+              // User cancelled or unsupported — copy link gracefully
+            }
+          }
+          onCopyText(inviteUrl);
+        };
+
+        const handleShareQrCard = async () => {
+          if (!inviteUrl) return;
+          setBusy(true);
+          try {
+            const canvas = document.createElement('canvas');
+            canvas.width = 720;
+            canvas.height = 900;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              onCopyText(inviteUrl);
+              return;
+            }
+
+            // Card background gradient
+            const grad = ctx.createLinearGradient(0, 0, 720, 900);
+            grad.addColorStop(0, '#F4FBF7');
+            grad.addColorStop(0.55, '#E2F3EA');
+            grad.addColorStop(1, '#BDE59E');
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, 720, 900);
+
+            // Inner border
+            ctx.strokeStyle = '#0B6B53';
+            ctx.lineWidth = 4;
+            ctx.strokeRect(28, 28, 664, 844);
+
+            // Brand header
+            ctx.fillStyle = '#0B221D';
+            ctx.font = 'bold 26px sans-serif';
+            ctx.fillText(
+              `${brandLabel} · ${bn ? 'VIP আমন্ত্রণ' : 'VIP INVITATION'}`,
+              64,
+              96
+            );
+
+            // Main title + Gold word
+            ctx.font = 'bold 46px sans-serif';
+            ctx.fillText(t.vipWelcomeGift, 64, 174);
+            ctx.fillStyle = '#F59E0B';
+            ctx.font = 'bold 54px sans-serif';
+            ctx.fillText(t.giftWord, 495, 174);
+
+            // Subtitle
+            ctx.fillStyle = '#385249';
+            ctx.font = '24px sans-serif';
+            ctx.fillText(t.inviteScanPitch.slice(0, 56), 64, 224);
+
+            // Offer emerald pill
+            ctx.fillStyle = '#0B6B53';
+            ctx.fillRect(64, 260, 460, 66);
+            ctx.fillStyle = '#FFFFFF';
+            ctx.font = 'bold 26px sans-serif';
+            ctx.fillText(offerHighlight.slice(0, 34), 90, 302);
+
+            // Invite code on left
+            ctx.fillStyle = '#4B645C';
+            ctx.font = 'bold 22px sans-serif';
+            ctx.fillText(t.yourInviteCode, 64, 590);
+            ctx.fillStyle = '#0B221D';
+            ctx.font = 'bold 54px monospace';
+            ctx.fillText(profile.referralCode, 64, 654);
+
+            // QR box on right
+            const qrCanvas = document.createElement('canvas');
+            await QRCode.toCanvas(qrCanvas, inviteUrl, {
+              width: 240,
+              margin: 1,
+              color: { dark: '#0B221D', light: '#FFFFFF' },
+            });
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(408, 430, 260, 260);
+            ctx.drawImage(qrCanvas, 418, 440, 240, 240);
+
+            ctx.fillStyle = '#385249';
+            ctx.font = 'bold 20px sans-serif';
+            ctx.fillText(t.scanToJoin, 468, 725);
+
+            // Footer terms
+            ctx.fillStyle = '#5A6E67';
+            ctx.font = '20px sans-serif';
+            ctx.fillText(t.newMembersOnlyTerms, 64, 830);
+
+            const blob = await new Promise<Blob | null>((resolve) =>
+              canvas.toBlob((b) => resolve(b), 'image/png')
+            );
+            if (!blob) {
+              onCopyText(inviteUrl);
+              return;
+            }
+
+            const file = new File([blob], `${profile.referralCode}-vip-invite.png`, {
+              type: 'image/png',
+            });
+
+            if (
+              typeof navigator !== 'undefined' &&
+              typeof navigator.share === 'function' &&
+              typeof navigator.canShare === 'function' &&
+              navigator.canShare({ files: [file] })
+            ) {
+              try {
+                await navigator.share({
+                  title: platformConfig.siteName || t.brand,
+                  files: [file],
+                });
+                return;
+              } catch {
+                // Fallback to PNG download
+              }
+            }
+
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `${profile.referralCode}-vip-invite.png`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+            onShowToast?.(t.qrDownloadedToast);
+          } finally {
+            setBusy(false);
+          }
+        };
+
+        return (
+          <div className="space-y-4">
+            {/* VIP Welcome Gift Card (matches screenshot #6) */}
+            <div className="rounded-[26px] border-2 border-[#0B6B53]/50 bg-gradient-to-br from-[#F4FBF7] via-[#E3F3EB] to-[#BFE69F] p-3.5 shadow-sm">
+              <div className="rounded-[20px] border border-[#0B6B53]/30 bg-white/20 p-4 space-y-4">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-extrabold tracking-wide text-[#0B6B53] truncate">
+                      {brandLabel} · {bn ? 'VIP আমন্ত্রণ' : 'VIP INVITE'}
+                    </p>
+                    <h4 className="mt-1 font-display text-lg sm:text-xl font-extrabold text-[#0B221D]">
+                      {t.vipWelcomeGift}
+                    </h4>
+                  </div>
+                  <span className="font-display text-2xl sm:text-3xl font-black text-[#F59E0B] tracking-tight shrink-0 leading-none pt-1">
+                    {t.giftWord}
+                  </span>
+                </div>
+
+                <p className="text-xs text-[#3D574E] leading-relaxed">{t.inviteScanPitch}</p>
+
+                <div className="inline-flex items-center gap-1.5 rounded-xl bg-[#0B6B53] px-3.5 py-2 text-xs font-extrabold text-white shadow-xs">
+                  <Sparkles className="h-3.5 w-3.5 text-[#FDE08D] shrink-0" />
+                  <span>{offerHighlight}</span>
+                </div>
+
+                <div className="flex items-end justify-between gap-3 pt-2">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-bold text-[#4B645C]">{t.yourInviteCode}</p>
+                    <button
+                      type="button"
+                      onClick={() => onCopyText(profile.referralCode)}
+                      className="mt-1 inline-flex items-center gap-2 font-display text-2xl font-black tracking-[0.06em] text-[#0B221D] tabular-nums hover:text-[#0B6B53] cursor-pointer"
+                    >
+                      <span>{profile.referralCode}</span>
+                      <Copy className="h-4 w-4 text-[#0B6B53]" />
+                    </button>
+                  </div>
+
+                  <div className="flex flex-col items-center shrink-0">
+                    <div className="rounded-2xl bg-white p-2 shadow-md border border-[#E2EFE8]">
+                      {qrDataUrl ? (
+                        <img
+                          src={qrDataUrl}
+                          alt="Referral QR Code"
+                          className="h-24 w-24 sm:h-28 sm:w-28 rounded-lg"
+                        />
+                      ) : (
+                        <div className="flex h-24 w-24 items-center justify-center text-[#5A6E67]">
+                          <QrCode className="h-10 w-10" />
+                        </div>
+                      )}
+                    </div>
+                    <span className="mt-1 text-[10px] font-bold text-[#3D574E]">
+                      {t.scanToJoin}
+                    </span>
+                  </div>
+                </div>
+
+                <p className="text-[10px] font-medium text-[#5A6E67] border-t border-[#0B6B53]/15 pt-2.5">
+                  {t.newMembersOnlyTerms}
+                </p>
+              </div>
+            </div>
+
+            {/* Dual Action Share Buttons */}
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => void handleShareLink()}
+                className="min-h-[46px] rounded-2xl bg-[#ECF5F1] hover:bg-[#DFECE6] text-[#10231D] text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Share2 className="h-4 w-4 text-[#0B6B53]" />
+                <span>{t.shareLinkBtn}</span>
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleShareQrCard()}
+                className="min-h-[46px] rounded-2xl bg-[#0B6B53] hover:bg-[#085743] disabled:opacity-60 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
+              >
+                <Download className="h-4 w-4" />
+                <span>{t.shareQrImageBtn}</span>
+              </button>
+            </div>
+
+            {/* Team Stats */}
+            <div className="grid grid-cols-2 gap-3">
+              <div className="rounded-2xl bg-[#ECF5F1] p-4">
+                <p className="text-xs text-[#5A6E67]">{t.invitedMembers}</p>
+                <p className="mt-1 font-display text-2xl font-extrabold text-[#10231D] tabular-nums">
+                  {teamCount}
+                </p>
+              </div>
+              <div className="rounded-2xl bg-[#ECF5F1] p-4">
+                <p className="text-xs text-[#5A6E67]">{t.referredByLabel}</p>
+                <p className="mt-1 font-display text-lg font-bold text-[#10231D] truncate">
+                  {profile.referredBy || t.none}
+                </p>
+              </div>
+            </div>
+
+            {/* Commission Levels */}
+            {platformConfig.referralEnabled && platformConfig.referralLevels.length > 0 && (
+              <div className="rounded-2xl border border-[#E3EEE9] divide-y divide-[#EEF4F1] overflow-hidden">
+                <div className="bg-[#F5F9F7] px-4 py-2.5 text-xs font-bold text-[#10231D]">
+                  {bn ? 'রেফারেল কমিশন লেভেল' : 'Referral Commission Levels'}
+                </div>
+                {platformConfig.referralLevels.map((lvl) => (
+                  <div
+                    key={lvl.level}
+                    className="flex items-center justify-between px-4 py-2.5 text-xs"
+                  >
+                    <span className="font-semibold text-[#415750]">{lvl.label}</span>
+                    <span className="font-display font-extrabold text-[#0B6B53] tabular-nums">
+                      {lvl.percent}%
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <p className="text-xs text-[#5A6E67] leading-relaxed">{t.teamBonusInfo}</p>
+          </div>
+        );
+      })()}
 
       {/* ACCOUNT SECURITY & DISPLAY NAME */}
       {sheet?.type === 'settings' && profile && (
@@ -1608,18 +2380,25 @@ export function ActionModals({
               type="text"
               maxLength={VALIDATION_LIMITS.displayNameMax}
               value={editName}
-              onChange={(e) => setEditName(e.target.value)}
+              onChange={(e) => {
+                setEditName(e.target.value);
+                setSettingsErr('');
+              }}
               className="w-full min-h-[48px] rounded-xl bg-[#F3F7F5] px-4 text-sm text-[#10231D] focus:outline-none focus:ring-2 focus:ring-[#0B6B53]/30"
             />
           </div>
+          {settingsErr && <p className="text-xs font-semibold text-[#B42318]">{settingsErr}</p>}
           <button
             type="button"
             disabled={busy || !editName.trim()}
             onClick={async () => {
+              setSettingsErr('');
               setBusy(true);
               try {
                 await onSaveDisplayName(editName.trim());
                 onClose();
+              } catch (err) {
+                setSettingsErr(formatModalError(err));
               } finally {
                 setBusy(false);
               }
@@ -1681,13 +2460,13 @@ export function ActionModals({
           {(sheet.topic === 'buy'
             ? lang === 'bn'
               ? [
-                  '১. নিচের "কিনুন" ট্যাবে গিয়ে USDT Task অথবা USDT বিভাগ এবং পরিমাণ রেঞ্জ (1-9, 10-49...) বেছে নিন।',
+                  '১. নিচের "কিনুন" ট্যাবে গিয়ে USDT Task অথবা USDT বিভাগ বেছে নিন।',
                   '২. পছন্দের কার্ডে "ক্রয় অর্ডার নিন" ট্যাপ করুন এবং পেমেন্ট নেটওয়ার্ক (Binance Pay / TRC20 / BEP20) দেখে অর্ডার তৈরি করুন।',
                   '৩. ১৫ মিনিটের মধ্যে প্রদত্ত ঠিকানায় সঠিক পরিমাণ USDT পাঠিয়ে আপনার প্রেরক UID ও TxID/Order ID জমা দিন।',
                   '৪. অ্যাডমিন পেমেন্ট যাচাই করে অনুমোদন দিলেই মূল USD ও মুনাফা আপনার ওয়ালেটে যুক্ত হয়ে যাবে।',
                 ]
               : [
-                  '1. Open the Buy tab, choose USDT Task or USDT, and select your preferred amount range.',
+                  '1. Open the Buy tab and choose USDT Task or USDT.',
                   '2. Tap Take Buy Order, pick a network (Binance Pay / TRC20 / BEP20), and create the order.',
                   '3. Send the exact USDT amount within 15 minutes and submit your sender UID and TxID/Order ID.',
                   '4. Once verified and approved by an admin, both the principal USD and reward profit are credited.',

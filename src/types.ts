@@ -56,6 +56,32 @@ export type NotificationKind = 'info' | 'bonus' | 'order' | 'warning';
 
 export type HeroSlideAction = 'buy' | 'rewards' | 'team' | 'deposit';
 
+export type RewardCategory = 'deposit_bonus' | 'package_bonus' | 'milestone' | 'promo';
+
+export type RewardFrequency = 'once' | 'daily' | 'unlimited';
+
+export interface PlatformReward {
+  id: string;
+  title: string;
+  description: string;
+  category: RewardCategory;
+  rewardAmount: number;
+  bonusPercent: number;
+  minDepositRequired: number;
+  minOrdersRequired: number;
+  frequency: RewardFrequency;
+  badgeText: string;
+  enabled: boolean;
+  sortOrder: number;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface RewardClaimSummary {
+  claimCount: number;
+  lastClaimedDate: string;
+}
+
 export interface PaymentChannelConfig {
   id: string;
   name: string;
@@ -101,6 +127,7 @@ export interface PlatformConfig {
   welcomeBonus: number;
   dailyCheckInBonus: number;
   referralEnabled: boolean;
+  referralOfferText: string;
   referralLevels: ReferralLevelConfig[];
   heroSlides: HeroSlideConfig[];
   paymentMethodsConfig: PaymentChannelConfig[];
@@ -368,6 +395,7 @@ export const DEFAULT_PLATFORM_CONFIG: PlatformConfig = {
   welcomeBonus: 5.5,
   dailyCheckInBonus: 0.25,
   referralEnabled: true,
+  referralOfferText: '',
   referralLevels: DEFAULT_REFERRAL_LEVELS,
   heroSlides: [],
   paymentMethodsConfig: DEFAULT_PAYMENT_METHODS_CONFIG,
@@ -411,6 +439,7 @@ export function normalizePlatformConfig(raw?: Partial<PlatformConfig> | null): P
         ? raw.dailyCheckInBonus
         : 0.25,
     referralEnabled: raw?.referralEnabled !== false,
+    referralOfferText: String(raw?.referralOfferText ?? '').trim(),
     referralLevels: Array.isArray(raw?.referralLevels)
       ? raw.referralLevels
       : DEFAULT_REFERRAL_LEVELS,
@@ -430,6 +459,16 @@ export function isSafeHttpsUrl(raw: string | undefined | null): boolean {
   } catch {
     return false;
   }
+}
+
+export function isSafeImageUrl(raw: string | undefined | null): boolean {
+  if (!raw) return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 500) return false;
+  if (trimmed.startsWith('/')) {
+    return !trimmed.startsWith('//') && !/[\s<>"'`\\]/.test(trimmed);
+  }
+  return isSafeHttpsUrl(trimmed);
 }
 
 export function deriveRangeKey(amount: number): OrderRangeKey {

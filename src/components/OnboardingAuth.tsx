@@ -53,10 +53,7 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function checkPasswordRules(value: string) {
   return {
-    length: value.length >= 8 && value.length <= 32,
-    upper: /[A-Z]/.test(value),
-    lower: /[a-z]/.test(value),
-    number: /[0-9]/.test(value),
+    length: value.length >= 6 && value.length <= 64,
   };
 }
 
@@ -165,10 +162,9 @@ export function OnboardingAuth({
 
   const currentSlide = slides[slideIndex];
   const pwRules = checkPasswordRules(password);
-  const isPasswordStrong = pwRules.length && pwRules.upper && pwRules.lower && pwRules.number;
+  const isPasswordStrong = pwRules.length;
   const resetPwRules = checkPasswordRules(resetNewPass);
-  const isResetPwStrong =
-    resetPwRules.length && resetPwRules.upper && resetPwRules.lower && resetPwRules.number;
+  const isResetPwStrong = resetPwRules.length;
   const trimmedEmail = email.trim().toLowerCase();
   const isRegisterReady =
     EMAIL_PATTERN.test(trimmedEmail) && isPasswordStrong && confirmPassword === password;
@@ -598,7 +594,7 @@ export function OnboardingAuth({
                     id="reg-password"
                     type={showPassword ? 'text' : 'password'}
                     autoComplete="new-password"
-                    maxLength={32}
+                    maxLength={64}
                     value={password}
                     onChange={(e) => {
                       setPassword(e.target.value);
@@ -622,23 +618,15 @@ export function OnboardingAuth({
                 </div>
 
                 {password.length > 0 && (
-                  <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
-                    {[
-                      { ok: pwRules.length, label: t.pwRuleLength },
-                      { ok: pwRules.upper, label: t.pwRuleUpper },
-                      { ok: pwRules.lower, label: t.pwRuleLower },
-                      { ok: pwRules.number, label: t.pwRuleNumber },
-                    ].map((rule) => (
-                      <span
-                        key={rule.label}
-                        className={`inline-flex items-center gap-1 font-medium ${
-                          rule.ok ? 'text-[#0B6B53]' : 'text-[#7C8F88]'
-                        }`}
-                      >
-                        <Check className={`h-3 w-3 ${rule.ok ? 'opacity-100' : 'opacity-30'}`} />
-                        <span>{rule.label}</span>
-                      </span>
-                    ))}
+                  <div className="mt-2 flex items-center gap-1.5 text-[11px]">
+                    <span
+                      className={`inline-flex items-center gap-1 font-medium ${
+                        pwRules.length ? 'text-[#0B6B53]' : 'text-[#7C8F88]'
+                      }`}
+                    >
+                      <Check className={`h-3 w-3 ${pwRules.length ? 'opacity-100' : 'opacity-30'}`} />
+                      <span>{t.pwRuleLength}</span>
+                    </span>
                   </div>
                 )}
               </div>
@@ -655,7 +643,7 @@ export function OnboardingAuth({
                     id="reg-confirm-password"
                     type={showConfirmPassword ? 'text' : 'password'}
                     autoComplete="new-password"
-                    maxLength={32}
+                    maxLength={64}
                     value={confirmPassword}
                     onChange={(e) => {
                       setConfirmPassword(e.target.value);
@@ -988,7 +976,7 @@ export function OnboardingAuth({
                   <input
                     id="reset-new-pass"
                     type={showPassword ? 'text' : 'password'}
-                    maxLength={32}
+                    maxLength={64}
                     value={resetNewPass}
                     onChange={(e) => setResetNewPass(e.target.value)}
                     placeholder={t.passwordPlaceholder}

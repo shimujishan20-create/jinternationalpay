@@ -15,7 +15,7 @@ import {
   formatCountdown,
   formatUsd,
   getTodayIsoDate,
-  isSafeHttpsUrl,
+  isSafeImageUrl,
   type HeroSlideAction,
   type Language,
   type PlatformConfig,
@@ -97,7 +97,10 @@ export function HomeView({
     {
       key: 'bonus',
       headline: t.heroSlide2Headline,
-      sub: t.heroSlide2Sub,
+      sub:
+        lang === 'bn'
+          ? `প্রতিদিন চেক-ইন করে ফ্রি ${formatUsd(platformConfig.dailyCheckInBonus)} USD বোনাস সরাসরি আপনার ওয়ালেটে নিন।`
+          : `Check in once a day to credit a free ${formatUsd(platformConfig.dailyCheckInBonus)} USD bonus straight to your wallet.`,
       cta: t.heroSlide2Cta,
       imageUrl: '',
       onClick: onOpenRewards,
@@ -116,15 +119,21 @@ export function HomeView({
     platformConfig.heroSlides.length > 0
       ? platformConfig.heroSlides.map((s) => ({
           key: s.id,
-          headline: s.headline,
+          headline: s.headline.trim() || t.heroHeadline,
           sub: s.sub,
-          cta: s.cta || t.heroCta,
-          imageUrl: isSafeHttpsUrl(s.imageUrl) ? s.imageUrl : '',
+          cta: s.cta.trim() || t.heroCta,
+          imageUrl: isSafeImageUrl(s.imageUrl) ? s.imageUrl.trim() : '',
           onClick: resolveAction(s.action),
         }))
       : defaultBanners;
 
-  const safeIndex = bannerIndex % banners.length;
+  const safeIndex = banners.length > 0 ? bannerIndex % banners.length : 0;
+
+  useEffect(() => {
+    if (bannerIndex >= banners.length && banners.length > 0) {
+      setBannerIndex(0);
+    }
+  }, [bannerIndex, banners.length]);
 
   useEffect(() => {
     if (banners.length <= 1) return;

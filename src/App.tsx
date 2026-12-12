@@ -32,12 +32,14 @@ import {
   adminChangeVaultCredentials,
   adminDeleteNotification,
   adminDeletePackage,
+  adminDeleteReward,
   adminGrantAccess,
   adminLoginVault,
   adminLogoutVault,
   adminResolveReview,
   adminRevokeAccess,
   adminSavePackage,
+  adminSaveReward,
   adminSeedDefaultPackages,
   adminSendNotification,
   adminSetUserStatus,
@@ -47,6 +49,7 @@ import {
   cancelPendingWithdraw,
   cancelUnpaidBuyOrder,
   claimDailyCheckIn,
+  claimReward,
   confirmPasswordReset,
   createDepositRequest,
   createWithdrawRequest,
@@ -72,6 +75,7 @@ import {
 import {
   DEFAULT_PLATFORM_CONFIG,
   formatUsd,
+  getTodayIsoDate,
   type AdminMemberRecord,
   type AdminVaultRecord,
   type AppNotification,
@@ -84,6 +88,8 @@ import {
   type PendingReview,
   type PlatformConfig,
   type PlatformPackage,
+  type PlatformReward,
+  type RewardClaimSummary,
   type SupportMessage,
   type UsdtOffer,
   type UsdtOrder,
@@ -147,6 +153,9 @@ function EarningPayApp() {
   const [orders, setOrders] = useState<UsdtOrder[]>([]);
   const [paymentMethods, setPaymentMethods] = useState<PaymentMethod[]>([]);
   const [supportMessages, setSupportMessages] = useState<SupportMessage[]>([]);
+  const [rewards, setRewards] = useState<PlatformReward[]>([]);
+  const [rewardClaims, setRewardClaims] = useState<Record<string, RewardClaimSummary>>({});
+  const [completedOrderCount, setCompletedOrderCount] = useState(0);
   const [teamCount, setTeamCount] = useState(0);
 
   // Standalone /admin state
@@ -160,6 +169,7 @@ function EarningPayApp() {
   const [adminReviews, setAdminReviews] = useState<PendingReview[]>([]);
   const [adminUsers, setAdminUsers] = useState<UserProfile[]>([]);
   const [adminPackages, setAdminPackages] = useState<PlatformPackage[]>([]);
+  const [adminRewards, setAdminRewards] = useState<PlatformReward[]>([]);
   const [adminAllNotifs, setAdminAllNotifs] = useState<AppNotification[]>([]);
   const [adminConfig, setAdminConfig] = useState<PlatformConfig>(DEFAULT_PLATFORM_CONFIG);
 
@@ -171,8 +181,18 @@ function EarningPayApp() {
 
   const initialReferralRef = useRef<string>(readUrlReferralCode());
   const toastTimerRef = useRef<number | null>(null);
+  const adminBusyCountRef = useRef(0);
 
   const t = getT(lang);
+
+  const runAdminMutation = useCallback(async <T,>(fn: () => Promise<T>): Promise<T> => {
+    adminBusyCountRef.current += 1;
+    try {
+      return await fn();
+    } finally {
+      adminBusyCountRef.current = Math.max(0, adminBusyCountRef.current - 1);
+    }
+  }, []);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -242,6 +262,9 @@ function EarningPayApp() {
     setPaymentMethods(data.paymentMethods);
     setSupportMessages(data.supportMessages);
     setUserNotifications(data.notifications);
+    setRewards(data.rewards);
+    setRewardClaims(data.rewardClaims);
+    setCompletedOrderCount(data.completedOrderCount);
     setTeamCount(data.teamCount);
     if (data.profile.language === 'bn' || data.profile.language === 'en') {
       setLang(data.profile.language);
@@ -289,16 +312,22 @@ function EarningPayApp() {
         setPaymentMethods([]);
         setSupportMessages([]);
         setUserNotifications([]);
+        setRewards([]);
+        setRewardClaims({});
+        setCompletedOrderCount(0);
         setTeamCount(0);
       }
       return;
     }
     let cancelled = false;
     const sync = () => {
-      void loadUserBootstrap().catch((err) => {
+      void loadUserBootstrap().catch(async (err) => {
         if (!cancelled && err instanceof ApiError && err.status === 401) {
-          setUser(null);
-          setProfile(null);
+          const verifiedUser = await fetchCurrentUser().catch(() => null);
+          if (!cancelled && !verifiedUser) {
+            setUser(null);
+            setProfile(null);
+          }
         }
       });
     };
@@ -322,6 +351,7 @@ function EarningPayApp() {
     setAdminReviews(data.reviews);
     setAdminUsers(data.users);
     setAdminPackages(data.packages);
+    setAdminRewards(data.rewards);
     setAdminAllNotifs(data.notifications);
     setAdminConfig(data.config);
     setPlatformConfig(data.config);
@@ -362,17 +392,21 @@ function EarningPayApp() {
     };
   }, [isAdminRoute, loadAdminBootstrap]);
 
-  // Gentle auto-refresh for admin panel when open
+  // Gentle auto-refresh for admin panel when idle & open
   useEffect(() => {
     if (!isAdminRoute || !adminAuthenticated) return;
     const id = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        void loadAdminBootstrap().catch((err) => {
-          if (err instanceof ApiError && err.status === 401) {
+      if (document.visibilityState !== 'visible' || adminBusyCountRef.current > 0) {
+        return;
+      }
+      void loadAdminBootstrap().catch(async (err) => {
+        if (err instanceof ApiError && err.status === 401) {
+          const status = await fetchAdminAuthStatus().catch(() => null);
+          if (status && !status.authenticated) {
             setAdminAuthenticated(false);
           }
-        });
-      }
+        }
+      });
     }, 8000);
     return () => window.clearInterval(id);
   }, [isAdminRoute, adminAuthenticated, loadAdminBootstrap]);
@@ -450,6 +484,24 @@ function EarningPayApp() {
     () => (packages.length > 0 ? packages.filter((p) => p.enabled) : USDT_OFFERS),
     [packages]
   );
+
+  const availableRewardCount = useMemo(() => {
+    if (!profile) return 0;
+    const today = getTodayIsoDate();
+    let count = profile.dailyCheckInDate !== today && platformConfig.dailyCheckInBonus > 0 ? 1 : 0;
+    for (const r of rewards) {
+      if (!r.enabled) continue;
+      const claim = rewardClaims[r.id];
+      const alreadyClaimed =
+        (r.frequency === 'once' && (claim?.claimCount ?? 0) > 0) ||
+        (r.frequency === 'daily' && claim?.lastClaimedDate === today);
+      if (alreadyClaimed) continue;
+      if (profile.totalDeposit >= r.minDepositRequired && completedOrderCount >= r.minOrdersRequired) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [profile, platformConfig.dailyCheckInBonus, rewards, rewardClaims, completedOrderCount]);
 
   const isSuspended = profile?.accountStatus === 'suspended';
   const effectiveRate = platformConfig.usdtRate > 0 ? platformConfig.usdtRate : profile?.usdtRate ?? 0;
@@ -751,13 +803,27 @@ function EarningPayApp() {
           <AdminPanelModal
             open
             onClose={handleExitAdminRoute}
-            onLockPanel={() => {
-              void adminLogoutVault().then(() => {
+            onLockPanel={async () => {
+              try {
+                await adminLogoutVault();
+              } catch {
+                // Ensure UI locks even if network request fails
+              } finally {
                 setAdminAuthenticated(false);
+                setAdminActorLabel('');
                 showToast(
                   lang === 'bn' ? 'অ্যাডমিন প্যানেল লক করা হয়েছে।' : 'Admin panel locked.'
                 );
-              });
+              }
+            }}
+            onSessionExpired={() => {
+              setAdminAuthenticated(false);
+              setAdminActorLabel('');
+              showToast(
+                lang === 'bn'
+                  ? 'অ্যাডমিন সেশন শেষ হয়ে গেছে। আবার আনলক করুন।'
+                  : 'Admin session expired. Please sign in again.'
+              );
             }}
             lang={lang}
             currentUid={adminCurrentUid}
@@ -767,24 +833,31 @@ function EarningPayApp() {
             reviews={adminReviews}
             users={adminUsers}
             packages={adminPackages}
+            rewards={adminRewards}
             notifications={adminAllNotifs}
             config={adminConfig}
             onCopyText={handleCopyText}
             onResolveReview={async (review, decision, adminNote) => {
-              await adminResolveReview(review.id, decision, adminNote);
-              await loadAdminBootstrap();
+              await runAdminMutation(async () => {
+                await adminResolveReview(review.id, decision, adminNote);
+                await loadAdminBootstrap();
+              });
               showToast(decision === 'approved' ? t.approvedToast : t.rejectedToast);
             }}
             onAdjustUserBalance={async (target, direction, amount, reason) => {
-              await adminAdjustUserBalance(target.uid, direction, amount, reason);
-              await loadAdminBootstrap();
+              await runAdminMutation(async () => {
+                await adminAdjustUserBalance(target.uid, direction, amount, reason);
+                await loadAdminBootstrap();
+              });
               showToast(
                 lang === 'bn' ? 'ইউজারের ব্যালেন্স আপডেট হয়েছে।' : 'User balance updated.'
               );
             }}
             onSetUserStatus={async (targetUid, status) => {
-              await adminSetUserStatus(targetUid, status);
-              await loadAdminBootstrap();
+              await runAdminMutation(async () => {
+                await adminSetUserStatus(targetUid, status);
+                await loadAdminBootstrap();
+              });
               showToast(
                 status === 'suspended'
                   ? lang === 'bn'
@@ -796,8 +869,10 @@ function EarningPayApp() {
               );
             }}
             onVerifyUserEmail={async (targetUid) => {
-              await adminVerifyUserEmail(targetUid);
-              await loadAdminBootstrap();
+              await runAdminMutation(async () => {
+                await adminVerifyUserEmail(targetUid);
+                await loadAdminBootstrap();
+              });
               showToast(
                 lang === 'bn'
                   ? 'ইউজারের ইমেইল ভেরিফাই সম্পন্ন হয়েছে।'
@@ -805,54 +880,84 @@ function EarningPayApp() {
               );
             }}
             onSavePackage={async (pkg) => {
-              await adminSavePackage(pkg);
-              await loadAdminBootstrap();
+              await runAdminMutation(async () => {
+                await adminSavePackage(pkg);
+                await loadAdminBootstrap();
+              });
               showToast(lang === 'bn' ? 'প্যাকেজ সংরক্ষিত হয়েছে।' : 'Package saved.');
             }}
             onDeletePackage={async (pkgId) => {
-              await adminDeletePackage(pkgId);
-              await loadAdminBootstrap();
+              await runAdminMutation(async () => {
+                await adminDeletePackage(pkgId);
+                await loadAdminBootstrap();
+              });
               showToast(lang === 'bn' ? 'প্যাকেজ মুছে ফেলা হয়েছে।' : 'Package deleted.');
             }}
             onSeedDefaultPackages={async () => {
-              await adminSeedDefaultPackages();
-              await loadAdminBootstrap();
+              await runAdminMutation(async () => {
+                await adminSeedDefaultPackages();
+                await loadAdminBootstrap();
+              });
               showToast(lang === 'bn' ? 'ডিফল্ট প্যাকেজ লোড হয়েছে।' : 'Default packages loaded.');
             }}
+            onSaveReward={async (reward) => {
+              await runAdminMutation(async () => {
+                await adminSaveReward(reward);
+                await loadAdminBootstrap();
+              });
+              showToast(lang === 'bn' ? 'পুরস্কার সংরক্ষিত হয়েছে।' : 'Reward saved.');
+            }}
+            onDeleteReward={async (rewardId) => {
+              await runAdminMutation(async () => {
+                await adminDeleteReward(rewardId);
+                await loadAdminBootstrap();
+              });
+              showToast(lang === 'bn' ? 'পুরস্কার মুছে ফেলা হয়েছে।' : 'Reward deleted.');
+            }}
             onSaveConfig={async (next) => {
-              await savePlatformConfig(next);
-              await loadAdminBootstrap();
+              await runAdminMutation(async () => {
+                await savePlatformConfig(next);
+                await loadAdminBootstrap();
+              });
               showToast(t.configSavedToast);
             }}
             onSendNotification={async (input) => {
-              await adminSendNotification(input);
-              await loadAdminBootstrap();
+              await runAdminMutation(async () => {
+                await adminSendNotification(input);
+                await loadAdminBootstrap();
+              });
               showToast(lang === 'bn' ? 'নোটিফিকেশন পাঠানো হয়েছে।' : 'Notification sent.');
             }}
             onDeleteNotification={async (notifId) => {
-              await adminDeleteNotification(notifId);
-              await loadAdminBootstrap();
+              await runAdminMutation(async () => {
+                await adminDeleteNotification(notifId);
+                await loadAdminBootstrap();
+              });
               showToast(lang === 'bn' ? 'নোটিফিকেশন মুছে ফেলা হয়েছে।' : 'Notification deleted.');
             }}
             onUpdateVaultCredentials={async (currentPassword, newUsername, newPassword) => {
-              const ok = await adminChangeVaultCredentials(
-                currentPassword,
-                newUsername,
-                newPassword
-              );
-              if (ok) {
-                await loadAdminBootstrap();
-                showToast(
-                  lang === 'bn'
-                    ? 'অ্যাডমিন পাসওয়ার্ড আপডেট হয়েছে।'
-                    : 'Admin credentials updated.'
+              return runAdminMutation(async () => {
+                const ok = await adminChangeVaultCredentials(
+                  currentPassword,
+                  newUsername,
+                  newPassword
                 );
-              }
-              return ok;
+                if (ok) {
+                  await loadAdminBootstrap();
+                  showToast(
+                    lang === 'bn'
+                      ? 'অ্যাডমিন পাসওয়ার্ড আপডেট হয়েছে।'
+                      : 'Admin credentials updated.'
+                  );
+                }
+                return ok;
+              });
             }}
             onGrantAdminAccess={async (target) => {
-              await adminGrantAccess(target.uid);
-              await loadAdminBootstrap();
+              await runAdminMutation(async () => {
+                await adminGrantAccess(target.uid);
+                await loadAdminBootstrap();
+              });
               showToast(
                 lang === 'bn'
                   ? `${target.email}-কে অ্যাডমিন অ্যাক্সেস দেওয়া হয়েছে।`
@@ -860,8 +965,10 @@ function EarningPayApp() {
               );
             }}
             onRevokeAdminAccess={async (targetUid) => {
-              await adminRevokeAccess(targetUid);
-              await loadAdminBootstrap();
+              await runAdminMutation(async () => {
+                await adminRevokeAccess(targetUid);
+                await loadAdminBootstrap();
+              });
               showToast(
                 lang === 'bn' ? 'অ্যাডমিন অ্যাক্সেস সরিয়ে নেওয়া হয়েছে।' : 'Admin access removed.'
               );
@@ -945,9 +1052,13 @@ function EarningPayApp() {
           orders={[]}
           paymentMethods={[]}
           supportMessages={[]}
+          rewards={[]}
+          rewardClaims={{}}
+          completedOrderCount={0}
           teamCount={0}
           nowMs={nowMs}
           onCopyText={handleCopyText}
+          onShowToast={showToast}
           onSubmitDeposit={async () => {}}
           onCancelPendingTx={async () => {}}
           onSubmitWithdraw={async () => {}}
@@ -959,6 +1070,7 @@ function EarningPayApp() {
           onDeleteMethod={async () => {}}
           onSendSupport={async () => {}}
           onClaimDaily={async () => {}}
+          onClaimReward={async () => {}}
           onSaveDisplayName={async () => {}}
           onOpenSheet={setSheet}
           onGoBuy={() => {}}
@@ -1269,6 +1381,7 @@ function EarningPayApp() {
                   openOrderCount={openOrderCount}
                   savedMethodCount={paymentMethods.length}
                   teamCount={teamCount}
+                  availableRewardCount={availableRewardCount}
                   onToggleLang={() => void handleToggleLang()}
                   onOpenDeposit={() => guardActiveAccount(() => setSheet({ type: 'deposit' }))}
                   onOpenWithdraw={() => guardActiveAccount(() => setSheet({ type: 'withdraw' }))}
@@ -1389,9 +1502,13 @@ function EarningPayApp() {
         orders={orders}
         paymentMethods={paymentMethods}
         supportMessages={supportMessages}
+        rewards={rewards}
+        rewardClaims={rewardClaims}
+        completedOrderCount={completedOrderCount}
         teamCount={teamCount}
         nowMs={nowMs}
         onCopyText={handleCopyText}
+        onShowToast={showToast}
         onSubmitDeposit={async (amount, method, senderAccount, reference) => {
           await createDepositRequest(amount, method, senderAccount, reference, lang);
           await loadUserBootstrap();
@@ -1428,6 +1545,15 @@ function EarningPayApp() {
           await claimDailyCheckIn(lang);
           await loadUserBootstrap();
           showToast(t.dailyClaimedToast);
+        }}
+        onClaimReward={async (reward) => {
+          const res = await claimReward(reward.id, lang);
+          await loadUserBootstrap();
+          showToast(
+            lang === 'bn'
+              ? `${reward.title} (+$${formatUsd(res.amount)}) সফলভাবে ক্লেইম হয়েছে!`
+              : `${reward.title} (+$${formatUsd(res.amount)}) claimed!`
+          );
         }}
         onSaveDisplayName={async (displayName) => {
           await updateUserPreferences({ displayName });

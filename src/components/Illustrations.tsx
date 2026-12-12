@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import { motion } from 'motion/react';
-import { isSafeHttpsUrl, type UsdtOffer } from '../types';
+import { isSafeImageUrl, type UsdtOffer } from '../types';
 
 export function MuktaEmblem({
   size = 56,
@@ -19,7 +19,7 @@ export function MuktaEmblem({
 }) {
   const uid = useId().replace(/:/g, '');
   const [imgFailed, setImgFailed] = useState(false);
-  const safeUrl = isSafeHttpsUrl(logoUrl) ? logoUrl.trim() : '';
+  const safeUrl = isSafeImageUrl(logoUrl) ? logoUrl.trim() : '';
 
   useEffect(() => {
     setImgFailed(false);

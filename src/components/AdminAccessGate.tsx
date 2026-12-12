@@ -1,5 +1,5 @@
 import { type FormEvent, useEffect, useState } from 'react';
-import { Eye, EyeOff, KeyRound, Lock, ShieldCheck, X } from 'lucide-react';
+import { ArrowLeft, Eye, EyeOff, KeyRound, Lock, ShieldCheck } from 'lucide-react';
 import { motion } from 'motion/react';
 import type { AdminVaultRecord, Language } from '../types';
 import { HeroPattern2D } from './AmbientBackdrop2D';
@@ -57,12 +57,8 @@ export function AdminAccessGate({
     setShowPassword(false);
     setShowConfirm(false);
     setError(null);
-    if (vault) {
-      setUsername('');
-    } else {
-      setUsername('admin');
-    }
-  }, [open, vault]);
+    setUsername(isFirstRun ? 'admin' : '');
+  }, [open, isFirstRun]);
 
   useEffect(() => {
     if (!lockedUntilMs) {
@@ -78,15 +74,6 @@ export function AdminAccessGate({
     const id = window.setInterval(tick, 500);
     return () => window.clearInterval(id);
   }, [lockedUntilMs]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -106,11 +93,11 @@ export function AdminAccessGate({
         );
         return;
       }
-      if (password.length < 8 || password.length > 64) {
+      if (password.length < 6 || password.length > 64) {
         setError(
           bn
-            ? 'নিরাপদ পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে।'
-            : 'Password must be at least 8 characters long.'
+            ? 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।'
+            : 'Password must be at least 6 characters long.'
         );
         return;
       }
@@ -193,10 +180,11 @@ export function AdminAccessGate({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close"
-            className="absolute right-4 top-4 z-10 flex h-9 w-9 items-center justify-center rounded-xl bg-white/15 hover:bg-white/25 text-white transition-colors cursor-pointer"
+            aria-label={bn ? 'মূল সাইটে ফিরুন' : 'Back to Site'}
+            className="absolute right-4 top-4 z-10 inline-flex h-9 items-center gap-1.5 rounded-xl bg-white/15 hover:bg-white/25 px-3 text-xs font-bold text-white transition-colors cursor-pointer"
           >
-            <X className="h-4 w-4" />
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>{bn ? 'সাইটে ফিরুন' : 'Site'}</span>
           </button>
 
           <div className="relative z-10 flex items-center gap-3.5">
@@ -208,7 +196,7 @@ export function AdminAccessGate({
               animated
               className="shrink-0 shadow-lg"
             />
-            <div className="min-w-0 pr-8">
+            <div className="min-w-0 pr-20">
               <p className="text-[11px] font-bold text-[#FDE08D] tracking-wide truncate">
                 {brandName}
               </p>
@@ -239,8 +227,8 @@ export function AdminAccessGate({
               {isFirstRun ? (
                 <div className="rounded-2xl bg-[#E5F4EE] border border-[#C2E4D7] px-4 py-3 text-xs font-medium text-[#064538] leading-relaxed">
                   {bn
-                    ? 'প্রথমবার অ্যাডমিন প্যানেল চালু করতে আপনার নিজের ইউজারনেম ও কমপক্ষে ৮ অক্ষরের পাসওয়ার্ড সেট করুন। পরে যেকোনো সময় অ্যাডমিন প্যানেলের "অ্যাক্সেস ও পাসওয়ার্ড" ট্যাব থেকে এটি পরিবর্তন করতে পারবেন।'
-                    : 'Create your own admin username and password (min 8 characters) to lock and protect the panel. You can change them anytime inside the Access tab.'}
+                    ? 'প্রথমবার অ্যাডমিন প্যানেল চালু করতে আপনার নিজের ইউজারনেম ও কমপক্ষে ৬ অক্ষরের পাসওয়ার্ড সেট করুন। পরে যেকোনো সময় অ্যাডমিন প্যানেলের "অ্যাক্সেস ও পাসওয়ার্ড" ট্যাব থেকে এটি পরিবর্তন করতে পারবেন।'
+                    : 'Create your own admin username and password (min 6 characters) to lock and protect the panel. You can change them anytime inside the Access tab.'}
                 </div>
               ) : (
                 <div className="flex items-center gap-2 text-xs font-medium text-[#4B645C]">
@@ -278,8 +266,8 @@ export function AdminAccessGate({
                 >
                   {isFirstRun
                     ? bn
-                      ? 'নতুন পাসওয়ার্ড (কমপক্ষে ৮ অক্ষর)'
-                      : 'New Password (min 8 chars)'
+                      ? 'নতুন পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর)'
+                      : 'New Password (min 6 chars)'
                     : bn
                     ? 'পাসওয়ার্ড'
                     : 'Password'}
