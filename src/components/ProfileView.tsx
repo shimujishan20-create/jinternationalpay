@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   ChevronRight,
   ClipboardList,
-  CreditCard,
   Globe,
   Headphones,
   HelpCircle,
@@ -77,13 +76,6 @@ export function ProfileView({
       label: t.orderHistory,
       meta: openOrderCount > 0 ? `${openOrderCount}` : undefined,
       onClick: onOpenOrders,
-    },
-    {
-      key: 'methods',
-      icon: CreditCard,
-      label: t.addPaymentMethod,
-      meta: savedMethodCount > 0 ? `${savedMethodCount}` : undefined,
-      onClick: onOpenPaymentMethods,
     },
     {
       key: 'support',
