@@ -1,0 +1,183 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Hind Siliguri", "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Plus Jakarta Sans", "Hind Siliguri", ui-sans-serif, system-ui, sans-serif;
+  --color-emerald-brand: #064C3F;
+  --color-emerald-mid: #0C7C64;
+  --color-emerald-light: #169F81;
+  --color-mint-surface: #E3F1EC;
+  --color-mint-soft: #EEF6F3;
+  --color-gold-accent: #DF9B1D;
+  --color-gold-soft: #F7CA5E;
+  --color-ink-primary: #0B221D;
+  --color-ink-muted: #4B645C;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior-y: contain;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    color: #0B221D;
+    background-color: #DDEFE9;
+    background-image:
+      radial-gradient(at 12% 8%, rgba(18, 163, 128, 0.16) 0px, transparent 52%),
+      radial-gradient(at 88% 12%, rgba(235, 190, 86, 0.20) 0px, transparent 48%),
+      radial-gradient(at 80% 88%, rgba(10, 118, 94, 0.14) 0px, transparent 54%),
+      linear-gradient(155deg, #D9ECE6 0%, #EAF3F0 46%, #F3EFE4 78%, #DFEFEA 100%);
+    background-attachment: fixed;
+    min-height: 100dvh;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Signature Obsidian Forest Teal + Jade + Brushed Gold surfaces */
+.mukta-hero-gradient {
+  background:
+    radial-gradient(circle at 86% 18%, rgba(244, 197, 83, 0.22) 0%, transparent 45%),
+    radial-gradient(circle at 12% 92%, rgba(36, 206, 161, 0.24) 0%, transparent 50%),
+    linear-gradient(132deg, #032620 0%, #064A3D 48%, #0E7F67 100%);
+}
+
+.mukta-wallet-gradient {
+  background:
+    radial-gradient(circle at 90% 14%, rgba(247, 202, 94, 0.25) 0%, transparent 48%),
+    radial-gradient(circle at 8% 88%, rgba(45, 212, 169, 0.22) 0%, transparent 48%),
+    linear-gradient(135deg, #05352C 0%, #096150 54%, #139679 100%);
+}
+
+/* Elevated frosted-pearl glass card for crisp contrast over the aurora backdrop */
+.iep-glass-card {
+  background: rgba(255, 255, 255, 0.86);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  box-shadow: 0 10px 30px -18px rgba(4, 46, 38, 0.28);
+}
+
+.iep-mint-tray {
+  background: rgba(219, 238, 231, 0.68);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.72);
+}
+
+/* Glossy diagonal sheen sweeping lazily across dark accent surfaces */
+.iep-sheen-layer {
+  position: absolute;
+  inset: -40% -20%;
+  background: linear-gradient(
+    112deg,
+    transparent 40%,
+    rgba(255, 246, 214, 0.11) 49%,
+    rgba(255, 255, 255, 0.04) 54%,
+    transparent 62%
+  );
+  transform: translateX(-100%);
+  animation: iepSheen 8.5s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+/* Compositor-only 2D keyframes */
+@keyframes iepFloatA {
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg); }
+  50% { transform: translate3d(0, -14px, 0) rotate(3deg); }
+}
+
+@keyframes iepFloatB {
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg); }
+  50% { transform: translate3d(0, 12px, 0) rotate(-3.5deg); }
+}
+
+@keyframes iepDriftA {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(24px, 18px, 0) scale(1.06); }
+}
+
+@keyframes iepDriftB {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(-26px, 22px, 0) scale(1.05); }
+}
+
+@keyframes iepDriftC {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(18px, -20px, 0) scale(1.07); }
+}
+
+@keyframes iepSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes iepWave {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  50% { transform: translate3d(22px, -4px, 0); }
+}
+
+@keyframes iepSheen {
+  0%, 55% { transform: translateX(-115%); }
+  100% { transform: translateX(115%); }
+}
+
+@keyframes iepSoftBob {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  50% { transform: translate3d(0, -7px, 0); }
+}
+
+@keyframes iepShadowPulse {
+  0%, 100% { transform: scaleX(1); opacity: 0.16; }
+  50% { transform: scaleX(0.86); opacity: 0.09; }
+}
+
+.iep-float-a { animation: iepFloatA 7.2s ease-in-out infinite; will-change: transform; }
+.iep-float-b { animation: iepFloatB 8.8s ease-in-out infinite; will-change: transform; }
+.iep-drift-a { animation: iepDriftA 16s ease-in-out infinite; will-change: transform; }
+.iep-drift-b { animation: iepDriftB 19s ease-in-out infinite; will-change: transform; }
+.iep-drift-c { animation: iepDriftC 21s ease-in-out infinite; will-change: transform; }
+.iep-spin-slow { animation: iepSpin 42s linear infinite; will-change: transform; }
+.iep-spin-rev { animation: iepSpin 54s linear infinite reverse; will-change: transform; }
+.iep-wave { animation: iepWave 10s ease-in-out infinite; will-change: transform; }
+.iep-wave-slow { animation: iepWave 14s ease-in-out infinite reverse; will-change: transform; }
+.iep-soft-bob { animation: iepSoftBob 3.6s ease-in-out infinite; will-change: transform; }
+.iep-shadow-pulse { animation: iepShadowPulse 3.6s ease-in-out infinite; transform-origin: center; }
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .iep-float-a,
+  .iep-float-b,
+  .iep-drift-a,
+  .iep-drift-b,
+  .iep-drift-c,
+  .iep-spin-slow,
+  .iep-spin-rev,
+  .iep-wave,
+  .iep-wave-slow,
+  .iep-soft-bob,
+  .iep-shadow-pulse,
+  .iep-sheen-layer {
+    animation: none !important;
+  }
+}

@@ -1,0 +1,282 @@
+{
+  "entities": {
+    "PlatformConfig": {
+      "title": "PlatformConfig",
+      "description": "Global platform exchange rate, limits, order timer, and receiving payment channel addresses managed strictly by admins.",
+      "type": "object",
+      "properties": {
+        "usdtRate": { "type": "number" },
+        "defaultBonusRate": { "type": "number" },
+        "minDeposit": { "type": "number" },
+        "minWithdraw": { "type": "number" },
+        "orderExpiryMinutes": { "type": "number" },
+        "channels": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "usdtRate",
+        "defaultBonusRate",
+        "minDeposit",
+        "minWithdraw",
+        "orderExpiryMinutes",
+        "channels",
+        "updatedAt"
+      ]
+    },
+    "PendingReview": {
+      "title": "PendingReview",
+      "description": "Verification queue ticket created when a user submits a deposit, withdrawal, or USDT buy order payment proof.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "userShortCode": { "type": "string", "maxLength": 16 },
+        "userEmailMasked": { "type": "string", "maxLength": 80 },
+        "kind": { "type": "string", "enum": ["deposit", "withdraw", "buy_usd"] },
+        "txId": { "type": "string", "maxLength": 128 },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "amount": { "type": "number" },
+        "bonusAmount": { "type": "number" },
+        "rewardRate": { "type": "number" },
+        "method": { "type": "string", "maxLength": 60 },
+        "senderAccount": { "type": "string", "maxLength": 100 },
+        "reference": { "type": "string", "minLength": 4, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "cancelled"] },
+        "adminNote": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "userId",
+        "userShortCode",
+        "userEmailMasked",
+        "kind",
+        "txId",
+        "orderId",
+        "amount",
+        "bonusAmount",
+        "rewardRate",
+        "method",
+        "senderAccount",
+        "reference",
+        "status",
+        "adminNote",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated user profile, wallet balance summary, daily rollover counters, referral identity, and language.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "shortCode": { "type": "string", "maxLength": 16 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 80 },
+        "balance": { "type": "number" },
+        "totalDeposit": { "type": "number" },
+        "totalWithdraw": { "type": "number" },
+        "totalIncome": { "type": "number" },
+        "todayDate": { "type": "string", "maxLength": 16 },
+        "todayDeposit": { "type": "number" },
+        "todayDepositCount": { "type": "number" },
+        "todayWithdraw": { "type": "number" },
+        "todayWithdrawCount": { "type": "number" },
+        "todayIncome": { "type": "number" },
+        "usdtRate": { "type": "number" },
+        "usdtBonusRate": { "type": "number" },
+        "referralCode": { "type": "string", "maxLength": 20 },
+        "referredBy": { "type": "string", "maxLength": 20 },
+        "language": { "type": "string", "enum": ["bn", "en"] },
+        "welcomeBonusClaimed": { "type": "boolean" },
+        "dailyCheckInDate": { "type": "string", "maxLength": 16 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "shortCode",
+        "email",
+        "displayName",
+        "balance",
+        "totalDeposit",
+        "totalWithdraw",
+        "totalIncome",
+        "todayDate",
+        "todayDeposit",
+        "todayDepositCount",
+        "todayWithdraw",
+        "todayWithdrawCount",
+        "todayIncome",
+        "usdtRate",
+        "usdtBonusRate",
+        "referralCode",
+        "referredBy",
+        "language",
+        "welcomeBonusClaimed",
+        "dailyCheckInDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WalletTransaction": {
+      "title": "WalletTransaction",
+      "description": "User wallet ledger record covering deposits, withdrawals, bonuses, and USDT buy orders.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["deposit", "withdraw", "bonus", "buy_usd"] },
+        "title": { "type": "string", "maxLength": 80 },
+        "amount": { "type": "number" },
+        "bonusAmount": { "type": "number" },
+        "status": { "type": "string", "enum": ["awaiting_payment", "pending", "completed", "cancelled"] },
+        "method": { "type": "string", "maxLength": 60 },
+        "senderAccount": { "type": "string", "maxLength": 100 },
+        "reference": { "type": "string", "maxLength": 120 },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "rewardRate": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "userId",
+        "type",
+        "title",
+        "amount",
+        "bonusAmount",
+        "status",
+        "method",
+        "senderAccount",
+        "reference",
+        "orderId",
+        "rewardRate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UsdtOrder": {
+      "title": "UsdtOrder",
+      "description": "Multi-step USDT Task or direct USDT buy order requiring payment transfer and TxID proof before admin approval.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "category": { "type": "string", "enum": ["usdt_task", "usdt"] },
+        "rangeKey": { "type": "string", "enum": ["1-9", "10-49", "50-99", "100-249", "250-999"] },
+        "provider": { "type": "string", "maxLength": 60 },
+        "network": { "type": "string", "enum": ["Binance Pay", "USDT TRC20", "USDT BEP20"] },
+        "receiverAddress": { "type": "string", "maxLength": 140 },
+        "amount": { "type": "number" },
+        "profit": { "type": "number" },
+        "rewardRate": { "type": "number" },
+        "status": { "type": "string", "enum": ["awaiting_payment", "submitted", "completed", "cancelled"] },
+        "txId": { "type": "string", "maxLength": 128 },
+        "txHash": { "type": "string", "maxLength": 120 },
+        "senderAccount": { "type": "string", "maxLength": 100 },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "userId",
+        "category",
+        "rangeKey",
+        "provider",
+        "network",
+        "receiverAddress",
+        "amount",
+        "profit",
+        "rewardRate",
+        "status",
+        "txId",
+        "txHash",
+        "senderAccount",
+        "expiresAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PaymentMethod": {
+      "title": "PaymentMethod",
+      "description": "Saved withdrawal payout channel belonging to the authenticated user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "provider": { "type": "string", "enum": ["bKash", "Nagad", "Rocket", "Binance Pay", "USDT TRC20", "USDT BEP20"] },
+        "label": { "type": "string", "maxLength": 60 },
+        "accountNumber": { "type": "string", "maxLength": 100 },
+        "accountHolder": { "type": "string", "maxLength": 80 },
+        "isDefault": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "provider", "label", "accountNumber", "accountHolder", "isDefault", "createdAt", "updatedAt"]
+    },
+    "SupportMessage": {
+      "title": "SupportMessage",
+      "description": "Live support conversation message stored inside the user's private thread.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "sender": { "type": "string", "enum": ["user", "support"] },
+        "text": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "sender", "text", "createdAt"]
+    },
+    "ReferralEntry": {
+      "title": "ReferralEntry",
+      "description": "Non-PII referral code registry entry.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 20 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "memberCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "ownerUid", "memberCount", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/platformConfig/{configId}": {
+      "schema": { "$ref": "#/entities/PlatformConfig" },
+      "description": "Global platform configuration (document id: main)."
+    },
+    "/pendingReviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/PendingReview" },
+      "description": "Admin verification queue for submitted buy orders, deposits, and withdrawals."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profile and wallet balances."
+    },
+    "/users/{userId}/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/WalletTransaction" },
+      "description": "Per-user wallet ledger history."
+    },
+    "/users/{userId}/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/UsdtOrder" },
+      "description": "Per-user multi-step USDT buy orders."
+    },
+    "/users/{userId}/paymentMethods/{methodId}": {
+      "schema": { "$ref": "#/entities/PaymentMethod" },
+      "description": "Per-user saved payout channels."
+    },
+    "/users/{userId}/supportMessages/{msgId}": {
+      "schema": { "$ref": "#/entities/SupportMessage" },
+      "description": "Per-user live support conversation messages."
+    },
+    "/referralDirectory/{code}": {
+      "schema": { "$ref": "#/entities/ReferralEntry" },
+      "description": "Non-PII referral code directory (single-doc get only)."
+    }
+  }
+}

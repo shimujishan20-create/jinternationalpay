@@ -1,0 +1,618 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isVerified() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'shimujishan20@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // ---- Admins Collection ----
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && isOwner(adminId);
+      allow list, create, update, delete: if false;
+    }
+
+    // ---- Platform Global Config (branding, slides, referral levels, payment methods, rates) ----
+    match /platformConfig/{configId} {
+      function isValidConfig(data) {
+        let req = [
+          'usdtRate', 'defaultBonusRate', 'minDeposit', 'minWithdraw',
+          'orderExpiryMinutes', 'channels', 'updatedAt'
+        ];
+        let all = [
+          'siteName', 'logoText', 'logoUrl', 'announcementEnabled', 'announcementText',
+          'maintenanceMode', 'maintenanceMessage', 'supportUrl',
+          'usdtRate', 'defaultBonusRate', 'minDeposit', 'minWithdraw',
+          'orderExpiryMinutes', 'welcomeBonus', 'dailyCheckInBonus',
+          'referralEnabled', 'referralLevels', 'heroSlides',
+          'paymentMethodsConfig', 'channels', 'updatedAt'
+        ];
+        return data.keys().hasAll(req)
+          && data.keys().hasOnly(all)
+          && data.usdtRate is number && data.usdtRate >= 0 && data.usdtRate <= 10000
+          && data.defaultBonusRate is number && data.defaultBonusRate >= 0 && data.defaultBonusRate <= 100
+          && data.minDeposit is number && data.minDeposit >= 1 && data.minDeposit <= 10000
+          && data.minWithdraw is number && data.minWithdraw >= 1 && data.minWithdraw <= 10000
+          && data.orderExpiryMinutes is int && data.orderExpiryMinutes >= 5 && data.orderExpiryMinutes <= 120
+          && (!('siteName' in data) || (data.siteName is string && data.siteName.size() >= 1 && data.siteName.size() <= 80))
+          && (!('logoText' in data) || (data.logoText is string && data.logoText.size() >= 1 && data.logoText.size() <= 4))
+          && (!('logoUrl' in data) || (data.logoUrl is string && data.logoUrl.size() <= 500))
+          && (!('announcementEnabled' in data) || data.announcementEnabled is bool)
+          && (!('announcementText' in data) || (data.announcementText is string && data.announcementText.size() <= 300))
+          && (!('maintenanceMode' in data) || data.maintenanceMode is bool)
+          && (!('maintenanceMessage' in data) || (data.maintenanceMessage is string && data.maintenanceMessage.size() <= 300))
+          && (!('supportUrl' in data) || (data.supportUrl is string && data.supportUrl.size() <= 500))
+          && (!('welcomeBonus' in data) || (data.welcomeBonus is number && data.welcomeBonus >= 0 && data.welcomeBonus <= 1000))
+          && (!('dailyCheckInBonus' in data) || (data.dailyCheckInBonus is number && data.dailyCheckInBonus >= 0 && data.dailyCheckInBonus <= 100))
+          && (!('referralEnabled' in data) || data.referralEnabled is bool)
+          && (!('referralLevels' in data) || (data.referralLevels is list && data.referralLevels.size() <= 10))
+          && (!('heroSlides' in data) || (data.heroSlides is list && data.heroSlides.size() <= 8))
+          && (!('paymentMethodsConfig' in data) || (data.paymentMethodsConfig is list && data.paymentMethodsConfig.size() <= 30))
+          && data.channels is map && data.channels.size() <= 30
+          && data.updatedAt is timestamp;
+      }
+
+      allow get: if configId == 'main' && isVerified();
+      allow list: if false;
+      allow create, update: if configId == 'main'
+        && isAdmin()
+        && isValidConfig(request.resource.data)
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // ---- Admin-Managed Packages / Plans ----
+    match /packages/{pkgId} {
+      function isValidPackage(data) {
+        let keys = [
+          'id', 'category', 'rangeKey', 'provider', 'amount', 'profit',
+          'rewardRate', 'settlementMins', 'verifiedMerchant', 'enabled', 'sortOrder', 'updatedAt'
+        ];
+        return data.keys().hasAll(keys)
+          && data.keys().hasOnly(keys)
+          && data.id == pkgId
+          && data.category in ['usdt_task', 'usdt']
+          && data.rangeKey in ['1-9', '10-49', '50-99', '100-249', '250-999']
+          && data.provider in ['Binance', 'OKX', 'Bybit']
+          && data.amount is number && data.amount > 0 && data.amount <= 100000
+          && data.profit is number && data.profit >= 0 && data.profit <= 50000
+          && data.rewardRate is number && data.rewardRate >= 0 && data.rewardRate <= 200
+          && data.settlementMins is int && data.settlementMins >= 1 && data.settlementMins <= 1440
+          && data.verifiedMerchant is string && data.verifiedMerchant.size() >= 1 && data.verifiedMerchant.size() <= 60
+          && data.enabled is bool
+          && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000
+          && data.updatedAt is timestamp;
+      }
+
+      allow get, list: if isVerified();
+      allow create, update: if isValidId(pkgId)
+        && isAdmin()
+        && isValidPackage(request.resource.data)
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if isValidId(pkgId) && isAdmin();
+    }
+
+    // ---- Notifications (Admin broadcasts 'ALL' and targeted user notices) ----
+    match /notifications/{notifId} {
+      function isValidNotification(data) {
+        let keys = ['id', 'targetUserId', 'title', 'body', 'kind', 'createdAt'];
+        return data.keys().hasAll(keys)
+          && data.keys().hasOnly(keys)
+          && data.id == notifId
+          && data.targetUserId is string && data.targetUserId.size() >= 1 && data.targetUserId.size() <= 128
+          && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
+          && data.body is string && data.body.size() >= 1 && data.body.size() <= 500
+          && data.kind in ['info', 'bonus', 'order', 'warning']
+          && data.createdAt is timestamp;
+      }
+
+      allow get: if isValidId(notifId) && (
+        isAdmin() || (isVerified() && (resource.data.targetUserId == 'ALL' || resource.data.targetUserId == request.auth.uid))
+      );
+      allow list: if isAdmin() || (
+        isVerified() && (resource.data.targetUserId == 'ALL' || resource.data.targetUserId == request.auth.uid)
+      );
+      allow create: if isValidId(notifId)
+        && isAdmin()
+        && isValidNotification(request.resource.data)
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if isValidId(notifId) && isAdmin();
+    }
+
+    // ---- Admin Verification Queue (deposits, withdrawals, submitted buy order proofs) ----
+    match /pendingReviews/{reviewId} {
+      function isValidReview(data) {
+        let keys = [
+          'id', 'userId', 'userShortCode', 'userEmailMasked', 'kind',
+          'txId', 'orderId', 'amount', 'bonusAmount', 'rewardRate',
+          'method', 'senderAccount', 'reference', 'status', 'adminNote',
+          'createdAt', 'updatedAt'
+        ];
+        return data.keys().hasAll(keys)
+          && data.keys().hasOnly(keys)
+          && data.id == reviewId
+          && isValidId(data.userId)
+          && data.userShortCode is string && data.userShortCode.size() >= 4 && data.userShortCode.size() <= 16
+          && data.userEmailMasked is string && data.userEmailMasked.size() >= 3 && data.userEmailMasked.size() <= 80
+          && data.kind in ['deposit', 'withdraw', 'buy_usd']
+          && isValidId(data.txId)
+          && data.orderId is string && data.orderId.size() <= 128
+          && data.amount is number && data.amount > 0 && data.amount <= 100000
+          && data.bonusAmount is number && data.bonusAmount >= 0 && data.bonusAmount <= 50000
+          && data.rewardRate is number && data.rewardRate >= 0 && data.rewardRate <= 200
+          && data.method is string && data.method.size() >= 1 && data.method.size() <= 60
+          && data.senderAccount is string && data.senderAccount.size() <= 100
+          && data.reference is string && data.reference.size() >= 4 && data.reference.size() <= 120
+          && data.status in ['pending', 'approved', 'rejected', 'cancelled']
+          && data.adminNote is string && data.adminNote.size() <= 200
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      allow get: if isValidId(reviewId) && (isAdmin() || (isVerified() && resource.data.userId == request.auth.uid));
+      allow list: if isAdmin();
+
+      allow create: if isValidId(reviewId)
+        && isVerified()
+        && isValidReview(request.resource.data)
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.adminNote == ''
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if isValidId(reviewId)
+        && isValidReview(request.resource.data)
+        && request.resource.data.updatedAt == request.time
+        && resource.data.status == 'pending'
+        && (
+          (
+            isAdmin()
+            && request.resource.data.status in ['approved', 'rejected']
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt'])
+          )
+          || (
+            isVerified()
+            && resource.data.userId == request.auth.uid
+            && request.resource.data.kind in ['deposit', 'withdraw']
+            && request.resource.data.status == 'cancelled'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // ---- Private User Profiles & Wallet Balances ----
+    match /users/{userId} {
+      function isValidUser(data) {
+        let req = [
+          'uid', 'shortCode', 'email', 'displayName',
+          'balance', 'totalDeposit', 'totalWithdraw', 'totalIncome',
+          'todayDate', 'todayDeposit', 'todayDepositCount', 'todayWithdraw', 'todayWithdrawCount', 'todayIncome',
+          'usdtRate', 'usdtBonusRate', 'referralCode', 'referredBy',
+          'language', 'welcomeBonusClaimed', 'dailyCheckInDate',
+          'createdAt', 'updatedAt'
+        ];
+        let all = [
+          'uid', 'shortCode', 'email', 'displayName', 'accountStatus',
+          'balance', 'totalDeposit', 'totalWithdraw', 'totalIncome',
+          'todayDate', 'todayDeposit', 'todayDepositCount', 'todayWithdraw', 'todayWithdrawCount', 'todayIncome',
+          'usdtRate', 'usdtBonusRate', 'referralCode', 'referredBy',
+          'language', 'welcomeBonusClaimed', 'dailyCheckInDate',
+          'createdAt', 'updatedAt'
+        ];
+        return data.keys().hasAll(req)
+          && data.keys().hasOnly(all)
+          && data.uid == userId
+          && data.shortCode is string && data.shortCode.size() >= 4 && data.shortCode.size() <= 16
+          && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+          && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+          && (!('accountStatus' in data) || data.accountStatus in ['active', 'suspended'])
+          && data.balance is number && data.balance >= 0 && data.balance <= 1000000
+          && data.totalDeposit is number && data.totalDeposit >= 0 && data.totalDeposit <= 5000000
+          && data.totalWithdraw is number && data.totalWithdraw >= 0 && data.totalWithdraw <= 5000000
+          && data.totalIncome is number && data.totalIncome >= 0 && data.totalIncome <= 5000000
+          && data.todayDate is string && data.todayDate.size() <= 16
+          && data.todayDeposit is number && data.todayDeposit >= 0 && data.todayDeposit <= 500000
+          && data.todayDepositCount is int && data.todayDepositCount >= 0 && data.todayDepositCount <= 1000
+          && data.todayWithdraw is number && data.todayWithdraw >= 0 && data.todayWithdraw <= 500000
+          && data.todayWithdrawCount is int && data.todayWithdrawCount >= 0 && data.todayWithdrawCount <= 1000
+          && data.todayIncome is number && data.todayIncome >= 0 && data.todayIncome <= 500000
+          && data.usdtRate is number && data.usdtRate >= 0 && data.usdtRate <= 10000
+          && data.usdtBonusRate is number && data.usdtBonusRate >= 0 && data.usdtBonusRate <= 200
+          && data.referralCode is string && data.referralCode.size() >= 4 && data.referralCode.size() <= 20
+          && data.referredBy is string && data.referredBy.size() <= 20
+          && data.language in ['bn', 'en']
+          && data.welcomeBonusClaimed is bool
+          && data.dailyCheckInDate is string && data.dailyCheckInDate.size() <= 16
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUser(request.resource.data)
+        && request.resource.data.email == request.auth.token.email
+        && (!('accountStatus' in request.resource.data) || request.resource.data.accountStatus == 'active')
+        && request.resource.data.balance == 5.5
+        && request.resource.data.totalDeposit == 0
+        && request.resource.data.totalWithdraw == 0
+        && request.resource.data.totalIncome == 0
+        && request.resource.data.todayDeposit == 0
+        && request.resource.data.todayDepositCount == 0
+        && request.resource.data.todayWithdraw == 0
+        && request.resource.data.todayWithdrawCount == 0
+        && request.resource.data.todayIncome == 0
+        && request.resource.data.usdtRate == 0
+        && request.resource.data.usdtBonusRate == 0
+        && request.resource.data.welcomeBonusClaimed == true
+        && request.resource.data.dailyCheckInDate == ''
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isValidUser(request.resource.data)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.email == resource.data.email
+        && request.resource.data.shortCode == resource.data.shortCode
+        && request.resource.data.referralCode == resource.data.referralCode
+        && request.resource.data.referredBy == resource.data.referredBy
+        && request.resource.data.welcomeBonusClaimed == resource.data.welcomeBonusClaimed
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isOwner(userId)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['language', 'displayName', 'updatedAt'])
+          )
+          || (
+            isOwner(userId)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'todayDate', 'todayDeposit', 'todayDepositCount', 'todayWithdraw', 'todayWithdrawCount', 'todayIncome', 'updatedAt'
+            ])
+            && request.resource.data.todayDeposit == 0
+            && request.resource.data.todayDepositCount == 0
+            && request.resource.data.todayWithdraw == 0
+            && request.resource.data.todayWithdrawCount == 0
+            && request.resource.data.todayIncome == 0
+          )
+          || (
+            isOwner(userId)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['todayDate', 'todayDepositCount', 'updatedAt'])
+            && request.resource.data.todayDepositCount >= 1
+          )
+          || (
+            isOwner(userId)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['balance', 'totalIncome', 'todayDate', 'todayIncome', 'dailyCheckInDate', 'updatedAt'])
+            && request.resource.data.dailyCheckInDate != ''
+            && request.resource.data.dailyCheckInDate != resource.data.dailyCheckInDate
+            && request.resource.data.balance >= resource.data.balance
+            && request.resource.data.balance <= resource.data.balance + 0.251
+            && request.resource.data.totalIncome <= resource.data.totalIncome + 0.251
+          )
+          || (
+            isOwner(userId)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'balance', 'totalWithdraw', 'todayDate', 'todayWithdraw', 'todayWithdrawCount', 'updatedAt'
+            ])
+            && request.resource.data.balance < resource.data.balance
+          )
+          || (
+            isOwner(userId)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'balance', 'totalWithdraw', 'todayWithdraw', 'updatedAt'
+            ])
+            && request.resource.data.totalWithdraw < resource.data.totalWithdraw
+            && (request.resource.data.balance - resource.data.balance) <= (resource.data.totalWithdraw - request.resource.data.totalWithdraw) + 0.01
+          )
+        );
+
+      allow delete: if false;
+
+      // ---- Subcollection: Transactions ----
+      match /transactions/{txId} {
+        function isValidTransaction(data) {
+          let keys = [
+            'id', 'userId', 'type', 'title', 'amount', 'bonusAmount',
+            'status', 'method', 'senderAccount', 'reference', 'orderId', 'rewardRate', 'createdAt', 'updatedAt'
+          ];
+          return data.keys().hasAll(keys)
+            && data.keys().hasOnly(keys)
+            && data.id == txId
+            && data.userId == userId
+            && data.type in ['deposit', 'withdraw', 'bonus', 'buy_usd']
+            && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+            && data.amount is number && data.amount > 0 && data.amount <= 100000
+            && data.bonusAmount is number && data.bonusAmount >= 0 && data.bonusAmount <= 50000
+            && data.status in ['awaiting_payment', 'pending', 'completed', 'cancelled']
+            && data.method is string && data.method.size() >= 1 && data.method.size() <= 60
+            && data.senderAccount is string && data.senderAccount.size() <= 100
+            && data.reference is string && data.reference.size() <= 120
+            && data.orderId is string && data.orderId.size() <= 128
+            && data.rewardRate is number && data.rewardRate >= 0 && data.rewardRate <= 200
+            && data.createdAt is timestamp
+            && data.updatedAt is timestamp;
+        }
+
+        allow get: if isValidId(userId) && isValidId(txId)
+          && (isOwner(userId) || isAdmin())
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow list: if isValidId(userId)
+          && (isOwner(userId) || isAdmin())
+          && resource.data.userId == userId;
+
+        allow create: if isValidId(userId) && isValidId(txId)
+          && isValidTransaction(request.resource.data)
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time
+          && (
+            isAdmin()
+            || (
+              isOwner(userId)
+              && existsAfter(/databases/$(database)/documents/users/$(userId))
+              && (
+                (request.resource.data.type == 'buy_usd' && request.resource.data.status == 'awaiting_payment')
+                || (request.resource.data.type in ['deposit', 'withdraw'] && request.resource.data.status == 'pending')
+                || (request.resource.data.type == 'bonus' && request.resource.data.status == 'completed' && request.resource.data.amount in [0.25, 5.5])
+              )
+            )
+          );
+
+        allow update: if isValidId(userId) && isValidId(txId)
+          && isValidTransaction(request.resource.data)
+          && request.resource.data.updatedAt == request.time
+          && resource.data.status in ['awaiting_payment', 'pending']
+          && (
+            (
+              isAdmin()
+              && request.resource.data.status in ['completed', 'cancelled']
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+            )
+            || (
+              isOwner(userId)
+              && resource.data.type == 'buy_usd'
+              && resource.data.status == 'awaiting_payment'
+              && request.resource.data.status == 'pending'
+              && request.resource.data.reference.size() >= 6
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'method', 'senderAccount', 'reference', 'updatedAt'])
+            )
+            || (
+              isOwner(userId)
+              && request.resource.data.status == 'cancelled'
+              && (resource.data.status == 'awaiting_payment' || resource.data.type in ['deposit', 'withdraw'])
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+            )
+          );
+
+        allow delete: if false;
+      }
+
+      // ---- Subcollection: USDT Orders ----
+      match /orders/{orderId} {
+        function isValidOrder(data) {
+          let keys = [
+            'id', 'userId', 'category', 'rangeKey', 'provider', 'network',
+            'receiverAddress', 'amount', 'profit', 'rewardRate',
+            'status', 'txId', 'txHash', 'senderAccount', 'expiresAt', 'createdAt', 'updatedAt'
+          ];
+          return data.keys().hasAll(keys)
+            && data.keys().hasOnly(keys)
+            && data.id == orderId
+            && data.userId == userId
+            && data.category in ['usdt_task', 'usdt']
+            && data.rangeKey in ['1-9', '10-49', '50-99', '100-249', '250-999']
+            && data.provider is string && data.provider.size() >= 1 && data.provider.size() <= 60
+            && data.network is string && data.network.size() >= 1 && data.network.size() <= 60
+            && data.receiverAddress is string && data.receiverAddress.size() >= 4 && data.receiverAddress.size() <= 140
+            && data.amount is number && data.amount > 0 && data.amount <= 100000
+            && data.profit is number && data.profit >= 0 && data.profit <= 50000
+            && data.rewardRate is number && data.rewardRate >= 0 && data.rewardRate <= 200
+            && data.status in ['awaiting_payment', 'submitted', 'completed', 'cancelled']
+            && isValidId(data.txId)
+            && data.txHash is string && data.txHash.size() <= 120
+            && data.senderAccount is string && data.senderAccount.size() <= 100
+            && data.expiresAt is timestamp
+            && data.createdAt is timestamp
+            && data.updatedAt is timestamp;
+        }
+
+        allow get: if isValidId(userId) && isValidId(orderId)
+          && (isOwner(userId) || isAdmin())
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow list: if isValidId(userId)
+          && (isOwner(userId) || isAdmin())
+          && resource.data.userId == userId;
+
+        allow create: if isValidId(userId) && isValidId(orderId)
+          && isOwner(userId)
+          && isValidOrder(request.resource.data)
+          && request.resource.data.status == 'awaiting_payment'
+          && request.resource.data.txHash == ''
+          && request.resource.data.senderAccount == ''
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isValidId(userId) && isValidId(orderId)
+          && isValidOrder(request.resource.data)
+          && request.resource.data.updatedAt == request.time
+          && resource.data.status in ['awaiting_payment', 'submitted']
+          && (
+            (
+              isAdmin()
+              && request.resource.data.status in ['completed', 'cancelled']
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+            )
+            || (
+              isOwner(userId)
+              && resource.data.status == 'awaiting_payment'
+              && request.resource.data.status == 'submitted'
+              && request.resource.data.txHash.size() >= 6
+              && request.resource.data.senderAccount.size() >= 3
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'status', 'network', 'receiverAddress', 'txHash', 'senderAccount', 'updatedAt'
+              ])
+            )
+            || (
+              isOwner(userId)
+              && resource.data.status == 'awaiting_payment'
+              && request.resource.data.status == 'cancelled'
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+            )
+          );
+
+        allow delete: if false;
+      }
+
+      // ---- Subcollection: Payment Methods ----
+      match /paymentMethods/{methodId} {
+        function isValidMethod(data) {
+          let keys = [
+            'id', 'userId', 'provider', 'label', 'accountNumber', 'accountHolder',
+            'isDefault', 'createdAt', 'updatedAt'
+          ];
+          return data.keys().hasAll(keys)
+            && data.keys().hasOnly(keys)
+            && data.id == methodId
+            && data.userId == userId
+            && data.provider is string && data.provider.size() >= 1 && data.provider.size() <= 60
+            && data.label is string && data.label.size() >= 1 && data.label.size() <= 60
+            && data.accountNumber is string && data.accountNumber.size() >= 4 && data.accountNumber.size() <= 100
+            && data.accountHolder is string && data.accountHolder.size() >= 1 && data.accountHolder.size() <= 80
+            && data.isDefault is bool
+            && data.createdAt is timestamp
+            && data.updatedAt is timestamp;
+        }
+
+        allow get: if isValidId(userId) && isValidId(methodId)
+          && (isOwner(userId) || isAdmin())
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow list: if isValidId(userId)
+          && (isOwner(userId) || isAdmin())
+          && resource.data.userId == userId;
+
+        allow create: if isValidId(userId) && isValidId(methodId)
+          && isOwner(userId)
+          && isValidMethod(request.resource.data)
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isValidId(userId) && isValidId(methodId)
+          && isValidMethod(request.resource.data)
+          && request.resource.data.updatedAt == request.time
+          && (
+            isAdmin()
+            || (
+              isOwner(userId)
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['label', 'accountNumber', 'accountHolder', 'isDefault', 'updatedAt'])
+              && exists(/databases/$(database)/documents/users/$(userId))
+            )
+          );
+
+        allow delete: if isValidId(userId) && isValidId(methodId)
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+      }
+
+      // ---- Subcollection: Support Messages ----
+      match /supportMessages/{msgId} {
+        function isValidMessage(data) {
+          let keys = ['id', 'userId', 'sender', 'text', 'createdAt'];
+          return data.keys().hasAll(keys)
+            && data.keys().hasOnly(keys)
+            && data.id == msgId
+            && data.userId == userId
+            && data.sender in ['user', 'support']
+            && data.text is string && data.text.size() >= 1 && data.text.size() <= 600
+            && data.createdAt is timestamp;
+        }
+
+        allow get: if isValidId(userId) && isValidId(msgId)
+          && (isOwner(userId) || isAdmin())
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow list: if isValidId(userId)
+          && (isOwner(userId) || isAdmin())
+          && resource.data.userId == userId;
+
+        allow create: if isValidId(userId) && isValidId(msgId)
+          && (isOwner(userId) || isAdmin())
+          && isValidMessage(request.resource.data)
+          && request.resource.data.createdAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update, delete: if false;
+      }
+    }
+
+    // ---- Non-PII Referral Code Directory (No Listing Allowed) ----
+    match /referralDirectory/{code} {
+      function isValidReferral(data) {
+        let keys = ['code', 'ownerUid', 'memberCount', 'createdAt', 'updatedAt'];
+        return data.keys().hasAll(keys)
+          && data.keys().hasOnly(keys)
+          && data.code == code
+          && isValidId(data.ownerUid)
+          && data.memberCount is int && data.memberCount >= 0 && data.memberCount <= 100000
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      allow get: if isVerified() && code.size() >= 4 && code.size() <= 20;
+      allow list: if false;
+
+      allow create: if isVerified()
+        && code.size() >= 4 && code.size() <= 20
+        && code.matches('^[A-Z0-9]+$')
+        && isValidReferral(request.resource.data)
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.memberCount == 0
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if isVerified()
+        && code.size() >= 4 && code.size() <= 20
+        && isValidReferral(request.resource.data)
+        && request.resource.data.updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            resource.data.ownerUid != request.auth.uid
+            && request.resource.data.memberCount == resource.data.memberCount + 1
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberCount', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+    }
+  }
+}

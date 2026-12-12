@@ -1,0 +1,6 @@
+{
+  "name": "MUKTA",
+  "description": "MUKTA mobile wallet and USDT task platform featuring fast balance management, buy orders, rewards tracking, payment methods, and bilingual Bangla/English support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
