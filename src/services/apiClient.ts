@@ -32,6 +32,8 @@ interface RequestOptions {
   admin?: boolean;
 }
 
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const { method = 'GET', body, admin = false } = options;
   const headers: Record<string, string> = {
@@ -46,7 +48,8 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     headers.Authorization = `Bearer ${memoryUserToken}`;
   }
 
-  const response = await fetch(path, {
+  const targetUrl = API_BASE_URL && path.startsWith('/') ? `${API_BASE_URL}${path}` : path;
+  const response = await fetch(targetUrl, {
     method,
     headers,
     credentials: 'include',
