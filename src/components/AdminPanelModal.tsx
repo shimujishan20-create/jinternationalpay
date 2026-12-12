@@ -7,7 +7,11 @@ import {
   ClipboardCheck,
   Copy,
   CreditCard,
+  Eye,
+  EyeOff,
+  KeyRound,
   Layers,
+  Lock,
   Package,
   Palette,
   Pencil,
@@ -17,18 +21,22 @@ import {
   ShieldCheck,
   Trash2,
   UserCheck,
+  UserPlus,
   Users,
   UserX,
   X,
 } from 'lucide-react';
 import { ORDER_RANGES, USDT_OFFERS } from '../data/catalog';
 import {
+  ADMIN_EMAIL,
   createEntityId,
   deriveRangeKey,
   formatTimestamp,
   formatUsd,
   roundMoney,
   type AccountStatus,
+  type AdminMemberRecord,
+  type AdminVaultRecord,
   type AppNotification,
   type HeroSlideAction,
   type HeroSlideConfig,
@@ -52,13 +60,18 @@ type AdminTab =
   | 'payments'
   | 'referrals'
   | 'branding'
-  | 'notifications';
+  | 'notifications'
+  | 'access';
 
 interface AdminPanelModalProps {
   open: boolean;
   onClose: () => void;
+  onLockPanel: () => void;
   lang: Language;
+  currentUid: string;
   adminEmail: string;
+  adminVault: AdminVaultRecord | null;
+  adminMembers: AdminMemberRecord[];
   reviews: PendingReview[];
   users: UserProfile[];
   packages: PlatformPackage[];
@@ -88,6 +101,13 @@ interface AdminPanelModalProps {
     kind: NotificationKind;
   }) => Promise<void>;
   onDeleteNotification: (notifId: string) => Promise<void>;
+  onUpdateVaultCredentials: (
+    currentPassword: string,
+    newUsername: string,
+    newPassword: string
+  ) => Promise<boolean>;
+  onGrantAdminAccess: (target: UserProfile) => Promise<void>;
+  onRevokeAdminAccess: (uid: string) => Promise<void>;
 }
 
 function emptyPackageDraft(nextSort: number): Omit<PlatformPackage, 'updatedAt'> {
@@ -124,8 +144,12 @@ function emptyChannelDraft(): PaymentChannelConfig {
 export function AdminPanelModal({
   open,
   onClose,
+  onLockPanel,
   lang,
+  currentUid,
   adminEmail,
+  adminVault,
+  adminMembers,
   reviews,
   users,
   packages,
@@ -141,6 +165,9 @@ export function AdminPanelModal({
   onSaveConfig,
   onSendNotification,
   onDeleteNotification,
+  onUpdateVaultCredentials,
+  onGrantAdminAccess,
+  onRevokeAdminAccess,
 }: AdminPanelModalProps) {
   const bn = lang === 'bn';
   const [tab, setTab] = useState<AdminTab>('reviews');
@@ -175,6 +202,22 @@ export function AdminPanelModal({
   const [notifKind, setNotifKind] = useState<NotificationKind>('info');
   const [notifTitle, setNotifTitle] = useState('');
   const [notifBody, setNotifBody] = useState('');
+
+  // Access & Password state
+  const [vaultUserInput, setVaultUserInput] = useState(adminVault?.username ?? 'admin');
+  const [currentPassInput, setCurrentPassInput] = useState('');
+  const [newPassInput, setNewPassInput] = useState('');
+  const [confirmPassInput, setConfirmPassInput] = useState('');
+  const [showVaultPass, setShowVaultPass] = useState(false);
+  const [accessError, setAccessError] = useState<string | null>(null);
+  const [accessSuccess, setAccessSuccess] = useState<string | null>(null);
+  const [selectedNewAdminUid, setSelectedNewAdminUid] = useState('');
+
+  useEffect(() => {
+    if (adminVault?.username) {
+      setVaultUserInput(adminVault.username);
+    }
+  }, [adminVault?.username]);
 
   useEffect(() => {
     const { updatedAt: _u, ...rest } = config;
@@ -244,6 +287,7 @@ export function AdminPanelModal({
     { key: 'referrals', label: bn ? 'রেফার লেভেল' : 'Referrals', icon: Layers },
     { key: 'branding', label: bn ? 'ব্র্যান্ড ও স্লাইডার' : 'Brand & Slider', icon: Palette },
     { key: 'notifications', label: bn ? 'নোটিফিকেশন' : 'Notifications', icon: Bell },
+    { key: 'access', label: bn ? 'অ্যাক্সেস ও পাসওয়ার্ড' : 'Access & Password', icon: KeyRound },
   ];
 
   const handleSaveDraft = async (nextDraft?: Omit<PlatformConfig, 'updatedAt'>) => {
@@ -393,13 +437,23 @@ export function AdminPanelModal({
             <ShieldCheck className="h-4 w-4 text-[#FDE08D] shrink-0" />
             <span className="truncate">{adminEmail}</span>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-full min-h-[42px] rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold text-white transition-colors cursor-pointer"
-          >
-            {bn ? 'অ্যাপে ফিরে যান' : 'Back to App'}
-          </button>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={onLockPanel}
+              className="min-h-[40px] rounded-xl bg-[#F4C553]/18 hover:bg-[#F4C553]/28 border border-[#F4C553]/35 text-xs font-bold text-[#FDE08D] flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <Lock className="h-3.5 w-3.5" />
+              <span>{bn ? 'লক' : 'Lock'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-[40px] rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold text-white transition-colors cursor-pointer"
+            >
+              {bn ? 'ফিরে যান' : 'Exit'}
+            </button>
+          </div>
         </div>
       </aside>
 
@@ -413,15 +467,25 @@ export function AdminPanelModal({
               {navItems.find((i) => i.key === tab)?.label}
             </h2>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close"
-            className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#ECF5F1] hover:bg-[#DFECE6] px-3 text-xs font-bold text-[#10231D] cursor-pointer"
-          >
-            <X className="h-4 w-4" />
-            <span className="hidden sm:inline">{bn ? 'বন্ধ করুন' : 'Close'}</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onLockPanel}
+              className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#FFF6DF] hover:bg-[#FEECC1] px-3 text-xs font-bold text-[#6E4403] cursor-pointer"
+            >
+              <Lock className="h-3.5 w-3.5" />
+              <span>{bn ? 'লক করুন' : 'Lock'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close"
+              className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#ECF5F1] hover:bg-[#DFECE6] px-3 text-xs font-bold text-[#10231D] cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+              <span className="hidden sm:inline">{bn ? 'বন্ধ করুন' : 'Close'}</span>
+            </button>
+          </div>
         </header>
 
         {/* Mobile Horizontal Tab Strip */}
@@ -2127,6 +2191,333 @@ export function AdminPanelModal({
                       </button>
                     </div>
                   ))}
+                </div>
+              </div>
+            )}
+
+            {tab === 'access' && (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                {/* Change Admin Username & Password */}
+                <div className="rounded-2xl bg-white border border-[#E3EEE9] p-5 space-y-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h3 className="text-base font-extrabold text-[#10231D]">
+                        {bn ? 'ইউজারনেম ও পাসওয়ার্ড পরিবর্তন' : 'Change Username & Password'}
+                      </h3>
+                      <p className="mt-0.5 text-xs text-[#5A6E67]">
+                        {adminVault
+                          ? bn
+                            ? `বর্তমান ইউজারনেম: ${adminVault.username}`
+                            : `Current username: ${adminVault.username}`
+                          : bn
+                          ? 'এখনো কোনো অ্যাডমিন পাসওয়ার্ড সেট করা হয়নি।'
+                          : 'No admin panel password set yet.'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onCopyText(
+                          typeof window !== 'undefined' ? `${window.location.origin}/admin` : '/admin'
+                        )
+                      }
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-[#ECF5F1] hover:bg-[#DCECE5] px-3 text-xs font-bold text-[#0B6B53] whitespace-nowrap cursor-pointer"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                      <span>{bn ? 'অ্যাডমিন লিংক' : 'Admin URL'}</span>
+                    </button>
+                  </div>
+
+                  <div className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-bold text-[#1F352E] mb-1">
+                        {bn ? 'নতুন ইউজারনেম' : 'New Username'}
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={40}
+                        value={vaultUserInput}
+                        onChange={(e) => {
+                          setVaultUserInput(e.target.value);
+                          setAccessError(null);
+                          setAccessSuccess(null);
+                        }}
+                        placeholder="admin"
+                        className="w-full min-h-[44px] rounded-xl bg-[#F3F7F5] px-3.5 text-sm font-semibold text-[#10231D] focus:bg-white focus:outline-none border border-transparent focus:border-[#0B6B53]"
+                      />
+                    </div>
+
+                    {adminVault && (
+                      <div>
+                        <label className="block text-xs font-bold text-[#1F352E] mb-1">
+                          {bn ? 'বর্তমান পাসওয়ার্ড' : 'Current Password'}
+                        </label>
+                        <input
+                          type={showVaultPass ? 'text' : 'password'}
+                          maxLength={64}
+                          value={currentPassInput}
+                          onChange={(e) => {
+                            setCurrentPassInput(e.target.value);
+                            setAccessError(null);
+                            setAccessSuccess(null);
+                          }}
+                          placeholder="••••••••"
+                          className="w-full min-h-[44px] rounded-xl bg-[#F3F7F5] px-3.5 text-sm font-semibold text-[#10231D] focus:bg-white focus:outline-none border border-transparent focus:border-[#0B6B53]"
+                        />
+                      </div>
+                    )}
+
+                    <div>
+                      <label className="block text-xs font-bold text-[#1F352E] mb-1">
+                        {bn ? 'নতুন পাসওয়ার্ড (কমপক্ষে ৮ অক্ষর)' : 'New Password (min 8 chars)'}
+                      </label>
+                      <input
+                        type={showVaultPass ? 'text' : 'password'}
+                        maxLength={64}
+                        value={newPassInput}
+                        onChange={(e) => {
+                          setNewPassInput(e.target.value);
+                          setAccessError(null);
+                          setAccessSuccess(null);
+                        }}
+                        placeholder="••••••••"
+                        className="w-full min-h-[44px] rounded-xl bg-[#F3F7F5] px-3.5 text-sm font-semibold text-[#10231D] focus:bg-white focus:outline-none border border-transparent focus:border-[#0B6B53]"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-[#1F352E] mb-1">
+                        {bn ? 'নতুন পাসওয়ার্ড নিশ্চিত করুন' : 'Confirm New Password'}
+                      </label>
+                      <input
+                        type={showVaultPass ? 'text' : 'password'}
+                        maxLength={64}
+                        value={confirmPassInput}
+                        onChange={(e) => {
+                          setConfirmPassInput(e.target.value);
+                          setAccessError(null);
+                          setAccessSuccess(null);
+                        }}
+                        placeholder="••••••••"
+                        className="w-full min-h-[44px] rounded-xl bg-[#F3F7F5] px-3.5 text-sm font-semibold text-[#10231D] focus:bg-white focus:outline-none border border-transparent focus:border-[#0B6B53]"
+                      />
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowVaultPass((prev) => !prev)}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#415750] hover:text-[#10231D] cursor-pointer"
+                    >
+                      {showVaultPass ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                      <span>
+                        {showVaultPass
+                          ? bn
+                            ? 'পাসওয়ার্ড লুকান'
+                            : 'Hide passwords'
+                          : bn
+                          ? 'পাসওয়ার্ড দেখান'
+                          : 'Show passwords'}
+                      </span>
+                    </button>
+
+                    {accessError && (
+                      <p role="alert" className="rounded-xl bg-[#FEF2F2] border border-[#FECACA] px-3 py-2 text-xs font-semibold text-[#991B1B]">
+                        {accessError}
+                      </p>
+                    )}
+
+                    {accessSuccess && (
+                      <p role="status" className="rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] px-3 py-2 text-xs font-semibold text-[#065F46]">
+                        {accessSuccess}
+                      </p>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={busyKey === 'update_vault'}
+                      onClick={async () => {
+                        setAccessError(null);
+                        setAccessSuccess(null);
+                        const cleanUser = vaultUserInput.trim();
+                        if (!/^[a-zA-Z0-9._-]{3,40}$/.test(cleanUser)) {
+                          setAccessError(
+                            bn
+                              ? 'ইউজারনেম ৩–৪০ অক্ষরের হতে হবে (অক্ষর, সংখ্যা, ., _, -)।'
+                              : 'Username must be 3–40 characters (letters, numbers, ., _, -).'
+                          );
+                          return;
+                        }
+                        if (newPassInput.length < 8 || newPassInput.length > 64) {
+                          setAccessError(
+                            bn
+                              ? 'নতুন পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে।'
+                              : 'New password must be at least 8 characters.'
+                          );
+                          return;
+                        }
+                        if (newPassInput !== confirmPassInput) {
+                          setAccessError(bn ? 'নতুন পাসওয়ার্ড দুটি এক নয়।' : 'New passwords do not match.');
+                          return;
+                        }
+                        setBusyKey('update_vault');
+                        try {
+                          const ok = await onUpdateVaultCredentials(currentPassInput, cleanUser, newPassInput);
+                          if (!ok) {
+                            setAccessError(
+                              bn ? 'বর্তমান পাসওয়ার্ড সঠিক নয়।' : 'Current password is incorrect.'
+                            );
+                          } else {
+                            setCurrentPassInput('');
+                            setNewPassInput('');
+                            setConfirmPassInput('');
+                            setAccessSuccess(
+                              bn
+                                ? 'অ্যাডমিন ইউজারনেম ও পাসওয়ার্ড সফলভাবে আপডেট হয়েছে।'
+                                : 'Admin username and password updated successfully.'
+                            );
+                          }
+                        } finally {
+                          setBusyKey(null);
+                        }
+                      }}
+                      className="w-full min-h-[44px] rounded-xl bg-[#0B6B53] hover:bg-[#085743] disabled:opacity-60 text-sm font-bold text-white flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <KeyRound className="h-4 w-4 text-[#FDE08D]" />
+                      <span>
+                        {busyKey === 'update_vault'
+                          ? bn
+                            ? 'সংরক্ষণ হচ্ছে...'
+                            : 'Saving...'
+                          : bn
+                          ? 'পাসওয়ার্ড ও ইউজারনেম আপডেট করুন'
+                          : 'Update Credentials'}
+                      </span>
+                    </button>
+
+                    {adminVault?.updatedAt && (
+                      <p className="text-[11px] text-[#647972]">
+                        {bn ? 'সর্বশেষ আপডেট:' : 'Last updated:'} {formatTimestamp(adminVault.updatedAt, lang)} · {adminVault.updatedBy}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Co-Admin Access Management */}
+                <div className="rounded-2xl bg-white border border-[#E3EEE9] p-5 space-y-4">
+                  <div>
+                    <h3 className="text-base font-extrabold text-[#10231D]">
+                      {bn ? 'অ্যাডমিন অ্যাক্সেস ম্যানেজমেন্ট' : 'Admin Access Team'}
+                    </h3>
+                    <p className="mt-0.5 text-xs text-[#5A6E67]">
+                      {bn
+                        ? 'রেজিস্টার্ড ইউজারদের মধ্য থেকে নতুন অ্যাডমিন যুক্ত করুন বা অ্যাক্সেস সরিয়ে নিন।'
+                        : 'Grant or revoke admin panel access for registered users.'}
+                    </p>
+                  </div>
+
+                  {/* Grant co-admin */}
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <select
+                      value={selectedNewAdminUid}
+                      onChange={(e) => setSelectedNewAdminUid(e.target.value)}
+                      className="flex-1 min-h-[44px] rounded-xl bg-[#F3F7F5] px-3 text-xs font-semibold text-[#10231D]"
+                    >
+                      <option value="">
+                        {bn ? 'ইউজার নির্বাচন করুন...' : 'Select a registered user...'}
+                      </option>
+                      {users
+                        .filter(
+                          (u) =>
+                            u.email !== ADMIN_EMAIL &&
+                            !adminMembers.some((m) => m.uid === u.uid)
+                        )
+                        .map((u) => (
+                          <option key={u.uid} value={u.uid}>
+                            {u.email} ({u.shortCode})
+                          </option>
+                        ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={!selectedNewAdminUid || busyKey === 'grant_admin'}
+                      onClick={async () => {
+                        const target = users.find((u) => u.uid === selectedNewAdminUid);
+                        if (!target) return;
+                        setBusyKey('grant_admin');
+                        try {
+                          await onGrantAdminAccess(target);
+                          setSelectedNewAdminUid('');
+                        } finally {
+                          setBusyKey(null);
+                        }
+                      }}
+                      className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-[#0B6B53] hover:bg-[#085743] disabled:opacity-50 px-4 text-xs font-bold text-white whitespace-nowrap cursor-pointer"
+                    >
+                      <UserPlus className="h-4 w-4" />
+                      <span>{bn ? 'অ্যাডমিন দিন' : 'Grant Admin'}</span>
+                    </button>
+                  </div>
+
+                  {/* Active admins list */}
+                  <div className="divide-y divide-[#EFF5F2] rounded-2xl border border-[#E6F0EC] overflow-hidden">
+                    <div className="flex items-center justify-between gap-3 px-4 py-3 bg-[#F7FBF9]">
+                      <div className="min-w-0">
+                        <p className="text-xs font-extrabold text-[#10231D] truncate">{ADMIN_EMAIL}</p>
+                        <p className="text-[11px] font-semibold text-[#0B6B53]">
+                          {bn ? 'মূল ওনার (স্থায়ী অ্যাক্সেস)' : 'Primary Owner (protected)'}
+                        </p>
+                      </div>
+                      <ShieldCheck className="h-4 w-4 text-[#0B6B53] shrink-0" />
+                    </div>
+
+                    {adminMembers
+                      .filter((m) => m.email !== ADMIN_EMAIL)
+                      .map((member) => {
+                        const isSelf = member.uid === currentUid;
+                        return (
+                          <div key={member.uid} className="flex items-center justify-between gap-3 px-4 py-3">
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-[#10231D] truncate">{member.email}</p>
+                              <p className="text-[11px] text-[#647972] truncate">
+                                {member.displayName} · {bn ? 'যোগ করেছেন:' : 'Added by:'} {member.addedBy}
+                              </p>
+                            </div>
+                            {!isSelf && (
+                              <button
+                                type="button"
+                                disabled={busyKey === `revoke_${member.uid}`}
+                                onClick={async () => {
+                                  setBusyKey(`revoke_${member.uid}`);
+                                  try {
+                                    await onRevokeAdminAccess(member.uid);
+                                  } finally {
+                                    setBusyKey(null);
+                                  }
+                                }}
+                                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-[#FEF2F2] hover:bg-[#FEE2E2] px-2.5 text-xs font-bold text-[#B42318] shrink-0 cursor-pointer"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                <span>{bn ? 'সরান' : 'Remove'}</span>
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+
+                    {adminMembers.filter((m) => m.email !== ADMIN_EMAIL).length === 0 && (
+                      <p className="px-4 py-4 text-xs text-[#647972]">
+                        {bn
+                          ? 'এখনো কোনো অতিরিক্ত অ্যাডমিন যুক্ত করা হয়নি।'
+                          : 'No additional co-admins added yet.'}
+                      </p>
+                    )}
+                  </div>
+
+                  <p className="text-[11px] text-[#647972] leading-relaxed">
+                    {bn
+                      ? 'যেকোনো সময় প্যানেল তালাবদ্ধ করতে উপরের "লক করুন" বাটন চাপুন। ব্রাউজার রিফ্রেশ বা লগআউট করলেও অ্যাডমিন প্যানেল স্বয়ংক্রিয়ভাবে আবার লক হয়ে যাবে।'
+                      : 'Click "Lock" at any time to re-lock the admin vault. It also locks automatically on refresh or sign-out.'}
+                  </p>
                 </div>
               </div>
             )}

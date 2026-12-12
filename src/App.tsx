@@ -1,29 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  createUserWithEmailAndPassword,
-  onAuthStateChanged,
-  sendEmailVerification,
-  sendPasswordResetEmail,
-  signInWithEmailAndPassword,
-  signInWithPopup,
-  signOut,
-  type User,
-} from 'firebase/auth';
-import { collection, doc, getDoc, limit, onSnapshot, query, where } from 'firebase/firestore';
-import {
   AlertTriangle,
   Bell,
   Globe,
   Headphones,
   Home,
   RefreshCw,
-  ShieldCheck,
   ShoppingBag,
   User as UserIcon,
   Wallet,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { ActionModals, type ActiveSheet } from './components/ActionModals';
+import { AdminAccessGate } from './components/AdminAccessGate';
 import { AdminPanelModal } from './components/AdminPanelModal';
 import { AmbientBackdrop2D } from './components/AmbientBackdrop2D';
 import { BuyView } from './components/BuyView';
@@ -35,40 +24,58 @@ import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButto
 import { ProfileView } from './components/ProfileView';
 import { WalletView } from './components/WalletView';
 import { USDT_OFFERS } from './data/catalog';
-import { auth, db, googleProvider, handleFirestoreError, OperationType } from './firebase';
 import { getT } from './i18n';
+import { ApiError } from './services/apiClient';
 import {
   addPaymentMethod,
   adminAdjustUserBalance,
+  adminChangeVaultCredentials,
   adminDeleteNotification,
   adminDeletePackage,
+  adminGrantAccess,
+  adminLoginVault,
+  adminLogoutVault,
   adminResolveReview,
+  adminRevokeAccess,
   adminSavePackage,
   adminSeedDefaultPackages,
   adminSendNotification,
   adminSetUserStatus,
+  adminSetupVault,
   cancelPendingDeposit,
   cancelPendingWithdraw,
   cancelUnpaidBuyOrder,
   claimDailyCheckIn,
+  confirmPasswordReset,
   createDepositRequest,
   createWithdrawRequest,
-  ensureUserProfile,
+  fetchAdminAuthStatus,
+  fetchAdminBootstrap,
+  fetchCurrentUser,
+  fetchPublicConfig,
+  fetchUserBootstrap,
+  loginWithEmail,
+  logoutUser,
   openUsdtBuyOrder,
+  registerWithEmail,
   removePaymentMethod,
+  requestPasswordReset,
+  resendVerificationCode,
   savePlatformConfig,
   sendSupportMessage,
   setDefaultPaymentMethod,
   submitBuyOrderProof,
   updateUserPreferences,
+  verifyEmailWithCode,
 } from './services/walletService';
 import {
-  ADMIN_EMAIL,
   DEFAULT_PLATFORM_CONFIG,
   formatUsd,
-  normalizePlatformConfig,
+  type AdminMemberRecord,
+  type AdminVaultRecord,
   type AppNotification,
   type AuthScreenMode,
+  type AuthUser,
   type BuyNetwork,
   type Language,
   type MainTab,
@@ -102,72 +109,69 @@ function readUrlReferralCode(): string {
   }
 }
 
-function readSavedReferralCode(): string {
-  const fromUrl = readUrlReferralCode();
-  if (fromUrl) return fromUrl;
-  try {
-    return (window.sessionStorage.getItem('iep_pending_ref') ?? '')
-      .toUpperCase()
-      .replace(/[^A-Z0-9]/g, '')
-      .slice(0, 20);
-  } catch {
-    return '';
-  }
-}
-
-function savePendingReferralCode(code: string): void {
-  const clean = code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 20);
-  try {
-    if (clean) {
-      window.sessionStorage.setItem('iep_pending_ref', clean);
-    } else {
-      window.sessionStorage.removeItem('iep_pending_ref');
-    }
-  } catch {
-    // ignore
-  }
+function isAdminPathNow(): boolean {
+  if (typeof window === 'undefined') return false;
+  const cleanPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+  return (
+    cleanPath === '/admin' ||
+    window.location.hash.toLowerCase() === '#admin' ||
+    new URLSearchParams(window.location.search).get('panel') === 'admin'
+  );
 }
 
 function EarningPayApp() {
   const [lang, setLang] = useState<Language>(readInitialLanguage);
+  const [isAdminRoute, setIsAdminRoute] = useState<boolean>(() => isAdminPathNow());
+
+  // User auth state
   const [authReady, setAuthReady] = useState(false);
-  const [user, setUser] = useState<User | null>(null);
-  const [isEmailVerified, setIsEmailVerified] = useState(false);
+  const [user, setUser] = useState<AuthUser | null>(null);
   const [authMode, setAuthMode] = useState<AuthScreenMode>(() =>
     readUrlReferralCode() ? 'register' : 'onboarding'
   );
   const [isAuthSubmitting, setIsAuthSubmitting] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [previewOtpCode, setPreviewOtpCode] = useState<string | null>(null);
+  const [showVerifySuccess, setShowVerifySuccess] = useState(false);
+  const pendingVerifiedUserRef = useRef<AuthUser | null>(null);
 
+  // User workspace data
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [platformConfig, setPlatformConfig] = useState<PlatformConfig>(DEFAULT_PLATFORM_CONFIG);
   const [packages, setPackages] = useState<PlatformPackage[]>([]);
-  const [broadcastNotifs, setBroadcastNotifs] = useState<AppNotification[]>([]);
-  const [personalNotifs, setPersonalNotifs] = useState<AppNotification[]>([]);
-  const [adminAllNotifs, setAdminAllNotifs] = useState<AppNotification[]>([]);
-  const [adminUsers, setAdminUsers] = useState<UserProfile[]>([]);
+  const [userNotifications, setUserNotifications] = useState<AppNotification[]>([]);
   const [readNotifIds, setReadNotifIds] = useState<string[]>([]);
   const [transactions, setTransactions] = useState<WalletTransaction[]>([]);
   const [orders, setOrders] = useState<UsdtOrder[]>([]);
   const [paymentMethods, setPaymentMethods] = useState<PaymentMethod[]>([]);
   const [supportMessages, setSupportMessages] = useState<SupportMessage[]>([]);
-  const [adminReviews, setAdminReviews] = useState<PendingReview[]>([]);
   const [teamCount, setTeamCount] = useState(0);
-  const [fatalError, setFatalError] = useState<Error | null>(null);
+
+  // Standalone /admin state
+  const [adminStatusLoaded, setAdminStatusLoaded] = useState(false);
+  const [adminNeedsSetup, setAdminNeedsSetup] = useState(false);
+  const [adminAuthenticated, setAdminAuthenticated] = useState(false);
+  const [adminCurrentUid, setAdminCurrentUid] = useState('vault_owner');
+  const [adminActorLabel, setAdminActorLabel] = useState('');
+  const [adminVault, setAdminVault] = useState<AdminVaultRecord | null>(null);
+  const [adminMembers, setAdminMembers] = useState<AdminMemberRecord[]>([]);
+  const [adminReviews, setAdminReviews] = useState<PendingReview[]>([]);
+  const [adminUsers, setAdminUsers] = useState<UserProfile[]>([]);
+  const [adminPackages, setAdminPackages] = useState<PlatformPackage[]>([]);
+  const [adminAllNotifs, setAdminAllNotifs] = useState<AppNotification[]>([]);
+  const [adminConfig, setAdminConfig] = useState<PlatformConfig>(DEFAULT_PLATFORM_CONFIG);
 
   const [activeTab, setActiveTab] = useState<MainTab>('home');
   const [sheet, setSheet] = useState<ActiveSheet>(null);
-  const [isAdminOpen, setIsAdminOpen] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const pendingReferralRef = useRef<string>(readSavedReferralCode());
+  const initialReferralRef = useRef<string>(readUrlReferralCode());
   const toastTimerRef = useRef<number | null>(null);
 
   const t = getT(lang);
-  const isAdmin = Boolean(isEmailVerified && user?.email === ADMIN_EMAIL);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -196,310 +200,190 @@ function EarningPayApp() {
     }
   }, [lang]);
 
-  // Auth listener
+  // Listen to browser navigation for /admin
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
-      setUser(firebaseUser);
-      const verified = Boolean(firebaseUser?.emailVerified);
-      setIsEmailVerified(verified);
-      setAuthReady(true);
-      if (firebaseUser && !verified) {
-        setAuthMode('verify_email');
-      }
-      if (!firebaseUser || !verified) {
+    const syncRoute = () => setIsAdminRoute(isAdminPathNow());
+    window.addEventListener('popstate', syncRoute);
+    window.addEventListener('hashchange', syncRoute);
+    return () => {
+      window.removeEventListener('popstate', syncRoute);
+      window.removeEventListener('hashchange', syncRoute);
+    };
+  }, []);
+
+  // Load public branding info on mount (works on both / and /admin)
+  useEffect(() => {
+    void fetchPublicConfig()
+      .then((pub) => {
+        setPlatformConfig((prev) => ({
+          ...prev,
+          siteName: pub.siteName || prev.siteName,
+          logoText: pub.logoText || prev.logoText,
+          logoUrl: pub.logoUrl ?? prev.logoUrl,
+          maintenanceMode: pub.maintenanceMode,
+          maintenanceMessage: pub.maintenanceMessage,
+          supportUrl: pub.supportUrl,
+          welcomeBonus: pub.welcomeBonus,
+          dailyCheckInBonus: pub.dailyCheckInBonus,
+        }));
+      })
+      .catch(() => {});
+  }, []);
+
+  // Load current user session
+  const loadUserBootstrap = useCallback(async () => {
+    const data = await fetchUserBootstrap();
+    setProfile(data.profile);
+    setPlatformConfig(data.platformConfig);
+    setPackages(data.packages);
+    setTransactions(data.transactions);
+    setOrders(data.orders);
+    setPaymentMethods(data.paymentMethods);
+    setSupportMessages(data.supportMessages);
+    setUserNotifications(data.notifications);
+    setTeamCount(data.teamCount);
+    if (data.profile.language === 'bn' || data.profile.language === 'en') {
+      setLang(data.profile.language);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void fetchCurrentUser()
+      .then((current) => {
+        if (!active) return;
+        setUser(current);
+        if (current && !current.emailVerified) {
+          setAuthMode('verify_email');
+        }
+      })
+      .catch(() => {
+        if (active) setUser(null);
+      })
+      .finally(() => {
+        if (active) setAuthReady(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Load & gently poll user wallet data when verified on user panel
+  useEffect(() => {
+    if (!authReady || !user?.emailVerified || isAdminRoute) {
+      if (!user?.emailVerified) {
         setProfile(null);
         setTransactions([]);
         setOrders([]);
         setPaymentMethods([]);
         setSupportMessages([]);
-        setAdminReviews([]);
+        setUserNotifications([]);
         setTeamCount(0);
       }
-    });
-    return unsubscribe;
-  }, []);
-
-  // Scoped Firestore listeners (strictly gated on verified email to match Firestore security rules)
-  const uid = user?.uid;
-  useEffect(() => {
-    if (!authReady || !uid || !user || !isEmailVerified) return;
+      return;
+    }
     let cancelled = false;
-    const unsubs: (() => void)[] = [];
-
-    const bootstrap = async () => {
-      try {
-        await ensureUserProfile(user, lang, pendingReferralRef.current, '');
-        pendingReferralRef.current = '';
-        savePendingReferralCode('');
-      } catch (err) {
-        if (!cancelled) {
-          setFatalError(err instanceof Error ? err : new Error(String(err)));
+    const sync = () => {
+      void loadUserBootstrap().catch((err) => {
+        if (!cancelled && err instanceof ApiError && err.status === 401) {
+          setUser(null);
+          setProfile(null);
         }
-        return;
-      }
-
-      if (cancelled) return;
-
-      unsubs.push(
-        onSnapshot(
-          doc(db, 'platformConfig', 'main'),
-          (snap) => {
-            if (snap.exists()) {
-              setPlatformConfig(normalizePlatformConfig(snap.data() as Partial<PlatformConfig>));
-            }
-          },
-          () => {
-            // Keep default config cleanly if doc doesn't exist yet
-          }
-        )
-      );
-
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'packages'), limit(100)),
-          (snap) => {
-            const rows = snap.docs
-              .map((d) => d.data() as PlatformPackage)
-              .sort((a, b) => a.sortOrder - b.sortOrder || a.amount - b.amount);
-            setPackages(rows);
-          },
-          () => {
-            // Fallback to built-in catalog
-          }
-        )
-      );
-
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'notifications'), where('targetUserId', '==', 'ALL'), limit(25)),
-          (snap) => setBroadcastNotifs(snap.docs.map((d) => d.data() as AppNotification)),
-          () => {}
-        )
-      );
-
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'notifications'), where('targetUserId', '==', uid), limit(25)),
-          (snap) => setPersonalNotifs(snap.docs.map((d) => d.data() as AppNotification)),
-          () => {}
-        )
-      );
-
-      unsubs.push(
-        onSnapshot(
-          doc(db, 'users', uid),
-          (snap) => {
-            if (snap.exists()) {
-              const data = snap.data() as UserProfile;
-              setProfile(data);
-              if (data.language === 'bn' || data.language === 'en') {
-                setLang(data.language);
-              }
-            }
-          },
-          (error) => {
-            try {
-              handleFirestoreError(error, OperationType.GET, `users/${uid}`);
-            } catch (wrapped) {
-              setFatalError(wrapped as Error);
-            }
-          }
-        )
-      );
-
-      const txPath = `users/${uid}/transactions`;
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, txPath), where('userId', '==', uid), limit(50)),
-          (snap) => {
-            const rows = snap.docs
-              .map((d) => d.data() as WalletTransaction)
-              .sort(
-                (a, b) =>
-                  (b.createdAt?.toMillis() ?? Date.now()) - (a.createdAt?.toMillis() ?? Date.now())
-              );
-            setTransactions(rows);
-          },
-          (error) => {
-            try {
-              handleFirestoreError(error, OperationType.LIST, txPath);
-            } catch (wrapped) {
-              setFatalError(wrapped as Error);
-            }
-          }
-        )
-      );
-
-      const ordersPath = `users/${uid}/orders`;
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, ordersPath), where('userId', '==', uid), limit(50)),
-          (snap) => {
-            const rows = snap.docs
-              .map((d) => d.data() as UsdtOrder)
-              .sort(
-                (a, b) =>
-                  (b.createdAt?.toMillis() ?? Date.now()) - (a.createdAt?.toMillis() ?? Date.now())
-              );
-            setOrders(rows);
-          },
-          (error) => {
-            try {
-              handleFirestoreError(error, OperationType.LIST, ordersPath);
-            } catch (wrapped) {
-              setFatalError(wrapped as Error);
-            }
-          }
-        )
-      );
-
-      const pmPath = `users/${uid}/paymentMethods`;
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, pmPath), where('userId', '==', uid), limit(25)),
-          (snap) => {
-            const rows = snap.docs
-              .map((d) => d.data() as PaymentMethod)
-              .sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
-            setPaymentMethods(rows);
-          },
-          (error) => {
-            try {
-              handleFirestoreError(error, OperationType.LIST, pmPath);
-            } catch (wrapped) {
-              setFatalError(wrapped as Error);
-            }
-          }
-        )
-      );
-
-      const supportPath = `users/${uid}/supportMessages`;
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, supportPath), where('userId', '==', uid), limit(60)),
-          (snap) => {
-            const rows = snap.docs
-              .map((d) => d.data() as SupportMessage)
-              .sort(
-                (a, b) =>
-                  (a.createdAt?.toMillis() ?? Date.now()) - (b.createdAt?.toMillis() ?? Date.now())
-              );
-            setSupportMessages(rows);
-          },
-          (error) => {
-            try {
-              handleFirestoreError(error, OperationType.LIST, supportPath);
-            } catch (wrapped) {
-              setFatalError(wrapped as Error);
-            }
-          }
-        )
-      );
-
-      if (user.emailVerified && user.email === ADMIN_EMAIL) {
-        unsubs.push(
-          onSnapshot(
-            query(collection(db, 'pendingReviews'), limit(80)),
-            (snap) => {
-              const rows = snap.docs
-                .map((d) => d.data() as PendingReview)
-                .sort(
-                  (a, b) =>
-                    (b.createdAt?.toMillis() ?? Date.now()) -
-                    (a.createdAt?.toMillis() ?? Date.now())
-                );
-              setAdminReviews(rows);
-            },
-            (error) => {
-              try {
-                handleFirestoreError(error, OperationType.LIST, 'pendingReviews');
-              } catch (wrapped) {
-                setFatalError(wrapped as Error);
-              }
-            }
-          )
-        );
-
-        unsubs.push(
-          onSnapshot(
-            query(collection(db, 'users'), limit(100)),
-            (snap) => {
-              const rows = snap.docs
-                .map((d) => d.data() as UserProfile)
-                .sort(
-                  (a, b) =>
-                    (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0)
-                );
-              setAdminUsers(rows);
-            },
-            () => {}
-          )
-        );
-
-        unsubs.push(
-          onSnapshot(
-            query(collection(db, 'notifications'), limit(60)),
-            (snap) => {
-              const rows = snap.docs
-                .map((d) => d.data() as AppNotification)
-                .sort(
-                  (a, b) =>
-                    (b.createdAt?.toMillis() ?? Date.now()) -
-                    (a.createdAt?.toMillis() ?? Date.now())
-                );
-              setAdminAllNotifs(rows);
-            },
-            () => {}
-          )
-        );
-      }
+      });
     };
-
-    void bootstrap();
-
+    sync();
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'visible') sync();
+    }, 8000);
     return () => {
       cancelled = true;
-      for (const unsub of unsubs) unsub();
+      window.clearInterval(id);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authReady, uid, isEmailVerified]);
+  }, [authReady, user?.uid, user?.emailVerified, isAdminRoute, loadUserBootstrap]);
 
-  // Referral team count lookup
-  const referralCode = profile?.referralCode;
+  // Standalone /admin auth status & bootstrap loader
+  const loadAdminBootstrap = useCallback(async () => {
+    const data = await fetchAdminBootstrap();
+    setAdminCurrentUid(data.currentUid);
+    setAdminActorLabel(data.adminEmail);
+    setAdminVault(data.adminVault);
+    setAdminMembers(data.adminMembers);
+    setAdminReviews(data.reviews);
+    setAdminUsers(data.users);
+    setAdminPackages(data.packages);
+    setAdminAllNotifs(data.notifications);
+    setAdminConfig(data.config);
+    setPlatformConfig(data.config);
+    setAdminNeedsSetup(false);
+    setAdminAuthenticated(true);
+  }, []);
+
   useEffect(() => {
-    if (!referralCode || !uid) return;
-    let active = true;
-    void getDoc(doc(db, 'referralDirectory', referralCode))
-      .then((snap) => {
-        if (active && snap.exists()) {
-          const count = snap.data().memberCount;
-          if (typeof count === 'number') setTeamCount(count);
+    if (!isAdminRoute) return;
+    let cancelled = false;
+    setAdminStatusLoaded(false);
+    void fetchAdminAuthStatus()
+      .then(async (status) => {
+        if (cancelled) return;
+        setAdminNeedsSetup(status.needsSetup);
+        setAdminAuthenticated(status.authenticated);
+        setAdminActorLabel(status.actorLabel);
+        setAdminVault(
+          status.needsSetup
+            ? null
+            : status.vault ?? {
+                username: '',
+                updatedBy: '',
+                updatedAt: null,
+                envManaged: status.envManaged,
+              }
+        );
+        if (status.authenticated) {
+          await loadAdminBootstrap();
         }
       })
-      .catch(() => {
-        // non-blocking
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setAdminStatusLoaded(true);
       });
     return () => {
-      active = false;
+      cancelled = true;
     };
-  }, [referralCode, uid, sheet]);
+  }, [isAdminRoute, loadAdminBootstrap]);
+
+  // Gentle auto-refresh for admin panel when open
+  useEffect(() => {
+    if (!isAdminRoute || !adminAuthenticated) return;
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void loadAdminBootstrap().catch((err) => {
+          if (err instanceof ApiError && err.status === 401) {
+            setAdminAuthenticated(false);
+          }
+        });
+      }
+    }, 8000);
+    return () => window.clearInterval(id);
+  }, [isAdminRoute, adminAuthenticated, loadAdminBootstrap]);
+
+  const handleExitAdminRoute = () => {
+    setIsAdminRoute(false);
+    if (typeof window !== 'undefined' && isAdminPathNow()) {
+      window.history.pushState({}, document.title, '/');
+    }
+  };
 
   const unpaidOrder = useMemo(
     () => orders.find((o) => o.status === 'awaiting_payment') ?? null,
     [orders]
   );
 
-  // Tick countdown clock ONLY when an unpaid order exists (no wasted background renders)
   useEffect(() => {
     if (!unpaidOrder) return;
     setNowMs(Date.now());
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, [unpaidOrder]);
-
-  if (fatalError) {
-    throw fatalError;
-  }
 
   const openOrderCount = useMemo(
     () => orders.filter((o) => o.status === 'awaiting_payment' || o.status === 'submitted').length,
@@ -511,14 +395,13 @@ function EarningPayApp() {
     [transactions]
   );
 
-  // Sync browser document title with live site name
   useEffect(() => {
     if (platformConfig.siteName) {
       document.title = platformConfig.siteName;
     }
   }, [platformConfig.siteName]);
 
-  // Load read notification IDs from localStorage per user
+  const uid = user?.uid;
   useEffect(() => {
     if (!uid) {
       setReadNotifIds([]);
@@ -532,16 +415,6 @@ function EarningPayApp() {
     }
   }, [uid]);
 
-  const userNotifications = useMemo(() => {
-    const map = new Map<string, AppNotification>();
-    for (const n of [...broadcastNotifs, ...personalNotifs]) {
-      map.set(n.id, n);
-    }
-    return Array.from(map.values()).sort(
-      (a, b) => (b.createdAt?.toMillis() ?? Date.now()) - (a.createdAt?.toMillis() ?? Date.now())
-    );
-  }, [broadcastNotifs, personalNotifs]);
-
   const unreadNotifCount = useMemo(
     () => userNotifications.filter((n) => !readNotifIds.includes(n.id)).length,
     [userNotifications, readNotifIds]
@@ -550,7 +423,9 @@ function EarningPayApp() {
   const openNotifications = () => {
     setSheet({ type: 'notifications' });
     if (uid && userNotifications.length > 0) {
-      const allIds = Array.from(new Set([...readNotifIds, ...userNotifications.map((n) => n.id)])).slice(-100);
+      const allIds = Array.from(
+        new Set([...readNotifIds, ...userNotifications.map((n) => n.id)])
+      ).slice(-100);
       setReadNotifIds(allIds);
       try {
         window.localStorage.setItem(`iep_read_ntf_${uid}`, JSON.stringify(allIds));
@@ -566,6 +441,8 @@ function EarningPayApp() {
   );
 
   const isSuspended = profile?.accountStatus === 'suspended';
+  const effectiveRate = platformConfig.usdtRate > 0 ? platformConfig.usdtRate : profile?.usdtRate ?? 0;
+  const displayBrand = platformConfig.siteName || t.brand;
 
   const guardActiveAccount = (action: () => void) => {
     if (isSuspended) {
@@ -579,45 +456,38 @@ function EarningPayApp() {
     action();
   };
 
-  const adminPendingCount = useMemo(
-    () => adminReviews.filter((r) => r.status === 'pending').length,
-    [adminReviews]
-  );
-
-  const effectiveRate = platformConfig.usdtRate > 0 ? platformConfig.usdtRate : profile?.usdtRate ?? 0;
-  const displayBrand = platformConfig.siteName || t.brand;
+  const mapApiError = (error: unknown): string => {
+    const code = error instanceof ApiError ? error.code : '';
+    switch (code) {
+      case 'EMAIL_IN_USE':
+        return t.authErrorEmailInUse;
+      case 'INVALID_EMAIL':
+        return t.invalidEmailError;
+      case 'WEAK_PASSWORD':
+        return t.weakPasswordError;
+      case 'INVALID_CREDENTIALS':
+        return t.authErrorInvalidCredential;
+      case 'INVALID_OTP':
+      case 'OTP_EXPIRED':
+        return t.invalidVerifyCodeError;
+      case 'TOO_MANY_REQUESTS':
+        return t.authErrorTooManyRequests;
+      case 'EMAIL_SERVICE_UNAVAILABLE':
+        return t.authErrorEmailDisabled;
+      case 'INSUFFICIENT_BALANCE':
+        return t.insufficientBalance;
+      case 'OPEN_ORDER_EXISTS':
+        return t.openOrderExistsToast;
+      default:
+        return t.authErrorGeneric;
+    }
+  };
 
   const handleToggleLang = async () => {
     const next: Language = lang === 'bn' ? 'en' : 'bn';
     setLang(next);
     if (profile) {
-      await updateUserPreferences(profile.uid, { language: next });
-    }
-  };
-
-  const mapAuthError = (error: unknown): string => {
-    const code = (error as { code?: string })?.code ?? '';
-    switch (code) {
-      case 'auth/popup-closed-by-user':
-      case 'auth/cancelled-popup-request':
-        return t.authErrorPopupClosed;
-      case 'auth/email-already-in-use':
-        return t.authErrorEmailInUse;
-      case 'auth/invalid-email':
-        return t.invalidEmailError;
-      case 'auth/weak-password':
-        return t.weakPasswordError;
-      case 'auth/invalid-credential':
-      case 'auth/wrong-password':
-        return t.authErrorInvalidCredential;
-      case 'auth/user-not-found':
-        return t.authErrorUserNotFound;
-      case 'auth/too-many-requests':
-        return t.authErrorTooManyRequests;
-      case 'auth/operation-not-allowed':
-        return t.authErrorEmailDisabled;
-      default:
-        return t.authErrorGeneric;
+      await updateUserPreferences({ language: next }).catch(() => {});
     }
   };
 
@@ -625,17 +495,13 @@ function EarningPayApp() {
     setAuthError(null);
     setAuthNotice(null);
     setIsAuthSubmitting(true);
-    const cleanRef = refInput.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 20);
-    pendingReferralRef.current = cleanRef;
-    savePendingReferralCode(cleanRef);
     try {
-      auth.languageCode = lang;
-      const cred = await createUserWithEmailAndPassword(auth, email, password);
-      await sendEmailVerification(cred.user);
-      setIsEmailVerified(cred.user.emailVerified);
+      const res = await registerWithEmail(email, password, refInput, lang);
+      setUser(res.user);
+      setPreviewOtpCode(res.previewCode ?? null);
       setAuthMode('verify_email');
     } catch (error) {
-      setAuthError(mapAuthError(error));
+      setAuthError(mapApiError(error));
     } finally {
       setIsAuthSubmitting(false);
     }
@@ -646,77 +512,62 @@ function EarningPayApp() {
     setAuthNotice(null);
     setIsAuthSubmitting(true);
     try {
-      const cred = await signInWithEmailAndPassword(auth, email, password);
-      if (cred.user.emailVerified) {
-        setIsEmailVerified(true);
+      const res = await loginWithEmail(email, password);
+      setUser(res.user);
+      if (res.user.emailVerified) {
+        setPreviewOtpCode(null);
         setActiveTab('home');
       } else {
-        setIsEmailVerified(false);
+        setPreviewOtpCode(res.previewCode ?? null);
         setAuthMode('verify_email');
       }
     } catch (error) {
-      setAuthError(mapAuthError(error));
+      setAuthError(mapApiError(error));
     } finally {
       setIsAuthSubmitting(false);
     }
   };
 
-  const handleForgotPassword = async (email: string): Promise<boolean> => {
+  const handleVerifyEmailCode = async (code: string) => {
     setAuthError(null);
     setAuthNotice(null);
     setIsAuthSubmitting(true);
     try {
-      auth.languageCode = lang;
-      await sendPasswordResetEmail(auth, email);
-      setAuthNotice(t.resetEmailSent);
-      return true;
-    } catch (error) {
-      setAuthError(mapAuthError(error));
-      return false;
-    } finally {
-      setIsAuthSubmitting(false);
-    }
-  };
-
-  const handleCheckEmailVerified = async () => {
-    const current = auth.currentUser;
-    if (!current) {
-      setAuthMode('login');
-      return;
-    }
-    setAuthError(null);
-    setAuthNotice(null);
-    setIsAuthSubmitting(true);
-    try {
-      await current.reload();
-      await current.getIdToken(true);
-      if (current.emailVerified) {
-        setUser(current);
-        setIsEmailVerified(true);
-        setActiveTab('home');
-      } else {
-        setAuthError(t.verificationNotYet);
+      const res = await verifyEmailWithCode(code);
+      if (res.verified) {
+        pendingVerifiedUserRef.current = res.user;
+        setPreviewOtpCode(null);
+        setShowVerifySuccess(true);
       }
     } catch (error) {
-      setAuthError(mapAuthError(error));
+      setAuthError(mapApiError(error));
     } finally {
       setIsAuthSubmitting(false);
+    }
+  };
+
+  const handleConfirmVerifySuccess = () => {
+    setShowVerifySuccess(false);
+    if (pendingVerifiedUserRef.current) {
+      setUser(pendingVerifiedUserRef.current);
+      pendingVerifiedUserRef.current = null;
+      setActiveTab('home');
+    } else {
+      setAuthMode('login');
     }
   };
 
   const handleResendVerification = async (): Promise<boolean> => {
-    const current = auth.currentUser;
-    if (!current) return false;
     setAuthError(null);
     setAuthNotice(null);
     setIsAuthSubmitting(true);
     try {
-      auth.languageCode = lang;
-      await sendEmailVerification(current);
+      const res = await resendVerificationCode();
+      setPreviewOtpCode(res.previewCode ?? null);
       setAuthNotice(t.verificationResent);
       return true;
     } catch (error) {
-      setAuthError(mapAuthError(error));
+      setAuthError(mapApiError(error));
       return false;
     } finally {
       setIsAuthSubmitting(false);
@@ -726,23 +577,50 @@ function EarningPayApp() {
   const handleCancelVerification = async () => {
     setAuthError(null);
     setAuthNotice(null);
-    await signOut(auth);
-    setIsEmailVerified(false);
+    setPreviewOtpCode(null);
+    setShowVerifySuccess(false);
+    pendingVerifiedUserRef.current = null;
+    await logoutUser().catch(() => {});
+    setUser(null);
     setAuthMode('register');
   };
 
-  const handleGoogleAuth = async (refInput: string) => {
+  const handleRequestPasswordReset = async (
+    email: string
+  ): Promise<{ ok: boolean; previewCode?: string }> => {
     setAuthError(null);
     setAuthNotice(null);
     setIsAuthSubmitting(true);
-    const cleanRef = refInput.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 20);
-    pendingReferralRef.current = cleanRef;
-    savePendingReferralCode(cleanRef);
     try {
-      await signInWithPopup(auth, googleProvider);
-      setActiveTab('home');
+      const res = await requestPasswordReset(email);
+      return { ok: res.ok, previewCode: res.previewCode };
     } catch (error) {
-      setAuthError(mapAuthError(error));
+      setAuthError(mapApiError(error));
+      return { ok: false };
+    } finally {
+      setIsAuthSubmitting(false);
+    }
+  };
+
+  const handleConfirmPasswordReset = async (
+    email: string,
+    code: string,
+    newPassword: string
+  ): Promise<boolean> => {
+    setAuthError(null);
+    setAuthNotice(null);
+    setIsAuthSubmitting(true);
+    try {
+      await confirmPasswordReset(email, code, newPassword);
+      setAuthNotice(
+        lang === 'bn'
+          ? 'পাসওয়ার্ড পরিবর্তন সফল হয়েছে। এখন নতুন পাসওয়ার্ড দিয়ে লগইন করুন।'
+          : 'Password updated successfully. Please log in with your new password.'
+      );
+      return true;
+    } catch (error) {
+      setAuthError(mapApiError(error));
+      return false;
     } finally {
       setIsAuthSubmitting(false);
     }
@@ -760,13 +638,10 @@ function EarningPayApp() {
     if (!profile || isRefreshing) return;
     setIsRefreshing(true);
     try {
-      const snap = await getDoc(doc(db, 'users', profile.uid));
-      if (snap.exists()) {
-        setProfile(snap.data() as UserProfile);
-      }
+      await loadUserBootstrap();
       showToast(t.refreshed);
     } finally {
-      window.setTimeout(() => setIsRefreshing(false), 350);
+      window.setTimeout(() => setIsRefreshing(false), 300);
     }
   };
 
@@ -780,16 +655,8 @@ function EarningPayApp() {
   };
 
   const handleCreateBuyOrder = async (offer: UsdtOffer, network: BuyNetwork) => {
-    if (!profile) return;
-    const receiverAddress = platformConfig.channels[network];
-    const created = await openUsdtBuyOrder(
-      profile,
-      offer,
-      network,
-      receiverAddress,
-      platformConfig.orderExpiryMinutes,
-      lang
-    );
+    const created = await openUsdtBuyOrder(offer, network, lang);
+    await loadUserBootstrap();
     showToast(t.orderOpenedToast);
     setSheet({ type: 'order_payment', order: created });
   };
@@ -800,37 +667,208 @@ function EarningPayApp() {
     senderAccount: string,
     txHash: string
   ) => {
-    if (!profile) return;
-    const receiverAddress = platformConfig.channels[network];
-    await submitBuyOrderProof(profile, order, network, receiverAddress, senderAccount, txHash);
+    await submitBuyOrderProof(order.id, network, senderAccount, txHash);
+    await loadUserBootstrap();
     showToast(t.proofSubmittedToast);
   };
 
   const handleCancelUnpaidOrder = async (order: UsdtOrder) => {
-    if (!profile) return;
-    await cancelUnpaidBuyOrder(profile.uid, order);
+    await cancelUnpaidBuyOrder(order.id);
+    await loadUserBootstrap();
     showToast(t.orderCancelledToast);
   };
 
   const handleCancelPendingTx = async (tx: WalletTransaction) => {
-    if (!profile) return;
     if (tx.type === 'deposit') {
-      await cancelPendingDeposit(profile, tx);
+      await cancelPendingDeposit(tx.id);
+      await loadUserBootstrap();
       showToast(t.depositCancelledToast);
     } else if (tx.type === 'withdraw') {
-      await cancelPendingWithdraw(profile, tx);
+      await cancelPendingWithdraw(tx.id);
+      await loadUserBootstrap();
       showToast(t.withdrawCancelledToast);
     }
   };
 
   const handleLogout = async () => {
     setSheet(null);
-    setIsAdminOpen(false);
-    await signOut(auth);
+    await logoutUser().catch(() => {});
+    setUser(null);
+    setProfile(null);
     setAuthMode('login');
   };
 
-  if (!authReady || (user && isEmailVerified && !profile)) {
+  // ---- Dedicated Standalone /admin Route (completely separate from user panel) ----
+  if (isAdminRoute) {
+    return (
+      <div className="relative min-h-dvh overflow-hidden">
+        <AmbientBackdrop2D />
+        {!adminAuthenticated ? (
+          <AdminAccessGate
+            open
+            onClose={handleExitAdminRoute}
+            lang={lang}
+            brandName={displayBrand}
+            logoText={platformConfig.logoText}
+            logoUrl={platformConfig.logoUrl}
+            adminEmail={
+              lang === 'bn'
+                ? 'সুরক্ষিত অ্যাডমিন পোর্টাল (/admin)'
+                : 'Protected Admin Portal (/admin)'
+            }
+            vault={adminNeedsSetup ? null : adminVault}
+            vaultLoaded={adminStatusLoaded}
+            onSetupVault={async (username, password) => {
+              await adminSetupVault(username, password);
+              await loadAdminBootstrap();
+              showToast(
+                lang === 'bn'
+                  ? 'অ্যাডমিন ইউজারনেম ও পাসওয়ার্ড সংরক্ষিত হয়েছে।'
+                  : 'Admin credentials saved.'
+              );
+            }}
+            onVerifyVault={async (username, password) => {
+              const ok = await adminLoginVault(username, password);
+              if (ok) {
+                await loadAdminBootstrap();
+              }
+              return ok;
+            }}
+            onUnlocked={() => setAdminAuthenticated(true)}
+          />
+        ) : (
+          <AdminPanelModal
+            open
+            onClose={handleExitAdminRoute}
+            onLockPanel={() => {
+              void adminLogoutVault().then(() => {
+                setAdminAuthenticated(false);
+                showToast(
+                  lang === 'bn' ? 'অ্যাডমিন প্যানেল লক করা হয়েছে।' : 'Admin panel locked.'
+                );
+              });
+            }}
+            lang={lang}
+            currentUid={adminCurrentUid}
+            adminEmail={adminActorLabel || 'admin'}
+            adminVault={adminVault}
+            adminMembers={adminMembers}
+            reviews={adminReviews}
+            users={adminUsers}
+            packages={adminPackages}
+            notifications={adminAllNotifs}
+            config={adminConfig}
+            onCopyText={handleCopyText}
+            onResolveReview={async (review, decision, adminNote) => {
+              await adminResolveReview(review.id, decision, adminNote);
+              await loadAdminBootstrap();
+              showToast(decision === 'approved' ? t.approvedToast : t.rejectedToast);
+            }}
+            onAdjustUserBalance={async (target, direction, amount, reason) => {
+              await adminAdjustUserBalance(target.uid, direction, amount, reason);
+              await loadAdminBootstrap();
+              showToast(
+                lang === 'bn' ? 'ইউজারের ব্যালেন্স আপডেট হয়েছে।' : 'User balance updated.'
+              );
+            }}
+            onSetUserStatus={async (targetUid, status) => {
+              await adminSetUserStatus(targetUid, status);
+              await loadAdminBootstrap();
+              showToast(
+                status === 'suspended'
+                  ? lang === 'bn'
+                    ? 'ইউজার সাসপেন্ড করা হয়েছে।'
+                    : 'User suspended.'
+                  : lang === 'bn'
+                  ? 'ইউজার পুনরায় সক্রিয় করা হয়েছে।'
+                  : 'User activated.'
+              );
+            }}
+            onSavePackage={async (pkg) => {
+              await adminSavePackage(pkg);
+              await loadAdminBootstrap();
+              showToast(lang === 'bn' ? 'প্যাকেজ সংরক্ষিত হয়েছে।' : 'Package saved.');
+            }}
+            onDeletePackage={async (pkgId) => {
+              await adminDeletePackage(pkgId);
+              await loadAdminBootstrap();
+              showToast(lang === 'bn' ? 'প্যাকেজ মুছে ফেলা হয়েছে।' : 'Package deleted.');
+            }}
+            onSeedDefaultPackages={async () => {
+              await adminSeedDefaultPackages();
+              await loadAdminBootstrap();
+              showToast(lang === 'bn' ? 'ডিফল্ট প্যাকেজ লোড হয়েছে।' : 'Default packages loaded.');
+            }}
+            onSaveConfig={async (next) => {
+              await savePlatformConfig(next);
+              await loadAdminBootstrap();
+              showToast(t.configSavedToast);
+            }}
+            onSendNotification={async (input) => {
+              await adminSendNotification(input);
+              await loadAdminBootstrap();
+              showToast(lang === 'bn' ? 'নোটিফিকেশন পাঠানো হয়েছে।' : 'Notification sent.');
+            }}
+            onDeleteNotification={async (notifId) => {
+              await adminDeleteNotification(notifId);
+              await loadAdminBootstrap();
+              showToast(lang === 'bn' ? 'নোটিফিকেশন মুছে ফেলা হয়েছে।' : 'Notification deleted.');
+            }}
+            onUpdateVaultCredentials={async (currentPassword, newUsername, newPassword) => {
+              const ok = await adminChangeVaultCredentials(
+                currentPassword,
+                newUsername,
+                newPassword
+              );
+              if (ok) {
+                await loadAdminBootstrap();
+                showToast(
+                  lang === 'bn'
+                    ? 'অ্যাডমিন পাসওয়ার্ড আপডেট হয়েছে।'
+                    : 'Admin credentials updated.'
+                );
+              }
+              return ok;
+            }}
+            onGrantAdminAccess={async (target) => {
+              await adminGrantAccess(target.uid);
+              await loadAdminBootstrap();
+              showToast(
+                lang === 'bn'
+                  ? `${target.email}-কে অ্যাডমিন অ্যাক্সেস দেওয়া হয়েছে।`
+                  : `Admin access granted to ${target.email}.`
+              );
+            }}
+            onRevokeAdminAccess={async (targetUid) => {
+              await adminRevokeAccess(targetUid);
+              await loadAdminBootstrap();
+              showToast(
+                lang === 'bn' ? 'অ্যাডমিন অ্যাক্সেস সরিয়ে নেওয়া হয়েছে।' : 'Admin access removed.'
+              );
+            }}
+          />
+        )}
+
+        <AnimatePresence>
+          {toast && (
+            <motion.div
+              initial={{ opacity: 0, y: 16 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 10 }}
+              transition={{ duration: 0.18 }}
+              role="status"
+              className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[70] max-w-[90vw] rounded-xl bg-[#10231D] px-4 py-2.5 text-xs sm:text-sm font-semibold text-white shadow-lg text-center"
+            >
+              {toast}
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+    );
+  }
+
+  // ---- Loading Splash ----
+  if (!authReady || (user?.emailVerified && !showVerifySuccess && !profile)) {
     return (
       <div className="relative min-h-dvh flex flex-col items-center justify-center gap-4 p-6 overflow-hidden">
         <AmbientBackdrop2D />
@@ -842,11 +880,12 @@ function EarningPayApp() {
     );
   }
 
-  if (!user || !isEmailVerified || !profile) {
+  // ---- Guest / Unverified Onboarding & Auth Screens ----
+  if (!user || !user.emailVerified || showVerifySuccess || !profile) {
     return (
       <>
         <OnboardingAuth
-          mode={user && !isEmailVerified ? 'verify_email' : authMode}
+          mode={showVerifySuccess || (user && !user.emailVerified) ? 'verify_email' : authMode}
           onModeChange={(next) => {
             setAuthError(null);
             setAuthNotice(null);
@@ -856,12 +895,15 @@ function EarningPayApp() {
           onToggleLang={() => void handleToggleLang()}
           onEmailRegister={handleEmailRegister}
           onEmailLogin={handleEmailLogin}
-          onForgotPassword={handleForgotPassword}
-          onGoogleAuth={handleGoogleAuth}
-          pendingEmail={user?.email ?? ''}
-          onCheckEmailVerified={handleCheckEmailVerified}
+          onRequestPasswordReset={handleRequestPasswordReset}
+          onConfirmPasswordReset={handleConfirmPasswordReset}
+          pendingEmail={user?.email ?? pendingVerifiedUserRef.current?.email ?? ''}
+          previewOtpCode={previewOtpCode}
+          onVerifyEmailCode={handleVerifyEmailCode}
           onResendVerification={handleResendVerification}
           onCancelVerification={handleCancelVerification}
+          showVerifySuccess={showVerifySuccess}
+          onConfirmVerifySuccess={handleConfirmVerifySuccess}
           isSubmitting={isAuthSubmitting}
           authError={authError}
           authNotice={authNotice}
@@ -871,7 +913,7 @@ function EarningPayApp() {
           }}
           onOpenGuestHelp={() => setSheet({ type: 'guest_help' })}
           onShowToast={showToast}
-          initialReferralCode={pendingReferralRef.current}
+          initialReferralCode={initialReferralRef.current}
         />
         <ActionModals
           sheet={sheet}
@@ -906,7 +948,8 @@ function EarningPayApp() {
     );
   }
 
-  if (platformConfig.maintenanceMode && !isAdmin) {
+  // ---- Maintenance Gate ----
+  if (platformConfig.maintenanceMode && !user.isAdmin) {
     return (
       <div className="relative min-h-dvh flex flex-col items-center justify-center p-6 text-center overflow-hidden">
         <AmbientBackdrop2D />
@@ -951,11 +994,11 @@ function EarningPayApp() {
     { key: 'me', label: t.navMe, icon: UserIcon },
   ];
 
+  // ---- Main User Wallet Shell (zero Admin Panel buttons) ----
   return (
     <div className="relative min-h-dvh text-[#0B221D] flex overflow-x-clip">
       <AmbientBackdrop2D />
 
-      {/* Desktop Left Sidebar */}
       <aside className="relative z-20 hidden lg:flex lg:flex-col lg:w-68 lg:shrink-0 lg:sticky lg:top-0 lg:h-dvh bg-white/82 backdrop-blur-xl border-r border-white/85 shadow-[8px_0_32px_-24px_rgba(4,46,38,0.25)] p-5 justify-between">
         <div>
           <div className="flex items-center gap-3 px-1 pb-5 border-b border-[#DCECE6]">
@@ -1031,26 +1074,6 @@ function EarningPayApp() {
             logoUrl={platformConfig.logoUrl}
             onInstalledToast={showToast}
           />
-
-          {isAdmin && (
-            <motion.button
-              whileHover={{ y: -1.5 }}
-              whileTap={{ scale: 0.98 }}
-              type="button"
-              onClick={() => setIsAdminOpen(true)}
-              className="mt-2.5 w-full flex items-center justify-between rounded-xl bg-[#04241E] hover:bg-[#083B31] text-white px-3.5 min-h-[44px] text-xs font-bold transition-colors cursor-pointer shadow-sm"
-            >
-              <span className="flex items-center gap-2">
-                <ShieldCheck className="h-4 w-4 text-[#FDE08D]" />
-                <span>{t.adminPanel}</span>
-              </span>
-              {adminPendingCount > 0 && (
-                <span className="font-display text-[#FDE08D] tabular-nums">
-                  {adminPendingCount}
-                </span>
-              )}
-            </motion.button>
-          )}
         </div>
 
         <div className="space-y-2 border-t border-[#EEF4F1] pt-4">
@@ -1076,9 +1099,7 @@ function EarningPayApp() {
         </div>
       </aside>
 
-      {/* Main Content Shell */}
       <div className="relative z-10 flex-1 min-w-0 flex flex-col">
-        {/* Compact Sticky Top Bar */}
         <header className="sticky top-0 z-30 h-14 bg-[#E4F1EC]/76 backdrop-blur-xl border-b border-white/70">
           <div className="h-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-3">
             <h1 className="text-xl font-extrabold text-[#0B221D] tracking-tight whitespace-nowrap truncate">
@@ -1140,25 +1161,15 @@ function EarningPayApp() {
           </div>
         </header>
 
-        {/* Scrollable Page Body */}
         <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-4 pb-24 lg:py-7">
-          {platformConfig.maintenanceMode && isAdmin && (
-            <div className="mb-4 flex items-center justify-between gap-3 rounded-2xl bg-[#FEF2F2] border border-[#FECACA] px-4 py-2.5 text-xs font-bold text-[#991B1B]">
-              <span className="flex items-center gap-2">
-                <AlertTriangle className="h-4 w-4 shrink-0" />
-                <span>
-                  {lang === 'bn'
-                    ? 'মেইনটেন্যান্স মোড চালু আছে (শুধু আপনি দেখতে পাচ্ছেন)'
-                    : 'Maintenance mode is ON (visible only to admin)'}
-                </span>
+          {platformConfig.maintenanceMode && user.isAdmin && (
+            <div className="mb-4 flex items-center gap-2 rounded-2xl bg-[#FEF2F2] border border-[#FECACA] px-4 py-2.5 text-xs font-bold text-[#991B1B]">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>
+                {lang === 'bn'
+                  ? 'মেইনটেন্যান্স মোড চালু আছে (সাধারণ ইউজারদের জন্য বন্ধ)'
+                  : 'Maintenance mode is ON (hidden from regular users)'}
               </span>
-              <button
-                type="button"
-                onClick={() => setIsAdminOpen(true)}
-                className="underline whitespace-nowrap cursor-pointer"
-              >
-                {t.adminPanel}
-              </button>
             </div>
           )}
 
@@ -1235,8 +1246,6 @@ function EarningPayApp() {
                   brandName={displayBrand}
                   logoText={platformConfig.logoText}
                   logoUrl={platformConfig.logoUrl}
-                  isAdmin={isAdmin}
-                  adminPendingCount={adminPendingCount}
                   openOrderCount={openOrderCount}
                   savedMethodCount={paymentMethods.length}
                   teamCount={teamCount}
@@ -1250,7 +1259,6 @@ function EarningPayApp() {
                   onOpenRewards={() => setSheet({ type: 'rewards' })}
                   onOpenTeam={() => setSheet({ type: 'team' })}
                   onOpenSettings={() => setSheet({ type: 'settings' })}
-                  onOpenAdmin={() => setIsAdminOpen(true)}
                   onShowToast={showToast}
                   onLogout={() => void handleLogout()}
                 />
@@ -1259,7 +1267,7 @@ function EarningPayApp() {
           </AnimatePresence>
         </main>
 
-        {/* Mobile Fixed Bottom Navigation Bar with sliding indicator & animated center emblem */}
+        {/* Mobile Bottom Navigation Bar */}
         <nav
           aria-label="Bottom navigation"
           className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/88 backdrop-blur-xl border-t border-white/95 shadow-[0_-8px_28px_-18px_rgba(4,46,38,0.28)] pb-safe"
@@ -1365,104 +1373,51 @@ function EarningPayApp() {
         nowMs={nowMs}
         onCopyText={handleCopyText}
         onSubmitDeposit={async (amount, method, senderAccount, reference) => {
-          await createDepositRequest(profile, amount, method, senderAccount, reference, lang);
+          await createDepositRequest(amount, method, senderAccount, reference, lang);
+          await loadUserBootstrap();
           showToast(t.depositCreatedToast);
         }}
         onCancelPendingTx={handleCancelPendingTx}
         onSubmitWithdraw={async (amount, method, destination) => {
-          await createWithdrawRequest(profile, amount, method, destination, lang);
+          await createWithdrawRequest(amount, method, destination, lang);
+          await loadUserBootstrap();
           showToast(t.withdrawCreatedToast);
         }}
         onCreateBuyOrder={handleCreateBuyOrder}
         onSubmitOrderProof={handleSubmitOrderProof}
         onCancelUnpaidOrder={handleCancelUnpaidOrder}
         onAddPaymentMethod={async (input) => {
-          await addPaymentMethod(profile.uid, input, paymentMethods);
+          await addPaymentMethod(input);
+          await loadUserBootstrap();
           showToast(t.methodSavedToast);
         }}
         onSetDefaultMethod={async (id) => {
-          await setDefaultPaymentMethod(profile.uid, id, paymentMethods);
+          await setDefaultPaymentMethod(id);
+          await loadUserBootstrap();
         }}
         onDeleteMethod={async (id) => {
-          await removePaymentMethod(profile.uid, id);
+          await removePaymentMethod(id);
+          await loadUserBootstrap();
           showToast(t.methodDeletedToast);
         }}
         onSendSupport={async (text) => {
-          await sendSupportMessage(profile.uid, text, t.supportAutoReply);
+          await sendSupportMessage(text, t.supportAutoReply);
+          await loadUserBootstrap();
         }}
         onClaimDaily={async () => {
-          await claimDailyCheckIn(profile, lang);
+          await claimDailyCheckIn(lang);
+          await loadUserBootstrap();
           showToast(t.dailyClaimedToast);
         }}
         onSaveDisplayName={async (displayName) => {
-          await updateUserPreferences(profile.uid, { displayName });
+          await updateUserPreferences({ displayName });
+          await loadUserBootstrap();
           showToast(t.settingsSavedToast);
         }}
         onOpenSheet={setSheet}
         onGoBuy={() => setActiveTab('buy')}
       />
 
-      {/* Full-Screen Admin Control Studio (strictly admin-only) */}
-      {isAdmin && (
-        <AdminPanelModal
-          open={isAdminOpen}
-          onClose={() => setIsAdminOpen(false)}
-          lang={lang}
-          adminEmail={user.email ?? ADMIN_EMAIL}
-          reviews={adminReviews}
-          users={adminUsers}
-          packages={packages}
-          notifications={adminAllNotifs}
-          config={platformConfig}
-          onCopyText={handleCopyText}
-          onResolveReview={async (review, decision, adminNote) => {
-            await adminResolveReview(review, decision, adminNote, platformConfig);
-            showToast(decision === 'approved' ? t.approvedToast : t.rejectedToast);
-          }}
-          onAdjustUserBalance={async (target, direction, amount, reason) => {
-            await adminAdjustUserBalance(target, direction, amount, reason);
-            showToast(lang === 'bn' ? 'ইউজারের ব্যালেন্স আপডেট হয়েছে।' : 'User balance updated.');
-          }}
-          onSetUserStatus={async (targetUid, status) => {
-            await adminSetUserStatus(targetUid, status);
-            showToast(
-              status === 'suspended'
-                ? lang === 'bn'
-                  ? 'ইউজার সাসপেন্ড করা হয়েছে।'
-                  : 'User suspended.'
-                : lang === 'bn'
-                ? 'ইউজার পুনরায় সক্রিয় করা হয়েছে।'
-                : 'User activated.'
-            );
-          }}
-          onSavePackage={async (pkg) => {
-            await adminSavePackage(pkg);
-            showToast(lang === 'bn' ? 'প্যাকেজ সংরক্ষিত হয়েছে।' : 'Package saved.');
-          }}
-          onDeletePackage={async (pkgId) => {
-            await adminDeletePackage(pkgId);
-            showToast(lang === 'bn' ? 'প্যাকেজ মুছে ফেলা হয়েছে।' : 'Package deleted.');
-          }}
-          onSeedDefaultPackages={async () => {
-            await adminSeedDefaultPackages(USDT_OFFERS);
-            showToast(lang === 'bn' ? 'ডিফল্ট প্যাকেজ লোড হয়েছে।' : 'Default packages loaded.');
-          }}
-          onSaveConfig={async (next) => {
-            await savePlatformConfig(next);
-            showToast(t.configSavedToast);
-          }}
-          onSendNotification={async (input) => {
-            await adminSendNotification(input);
-            showToast(lang === 'bn' ? 'নোটিফিকেশন পাঠানো হয়েছে।' : 'Notification sent.');
-          }}
-          onDeleteNotification={async (notifId) => {
-            await adminDeleteNotification(notifId);
-            showToast(lang === 'bn' ? 'নোটিফিকেশন মুছে ফেলা হয়েছে।' : 'Notification deleted.');
-          }}
-        />
-      )}
-
-      {/* Toast Notification */}
       <AnimatePresence>
         {toast && (
           <motion.div

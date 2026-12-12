@@ -12,7 +12,6 @@ import {
   HelpCircle,
   LogOut,
   Shield,
-  ShieldCheck,
   User,
   Users,
 } from 'lucide-react';
@@ -27,8 +26,6 @@ interface ProfileViewProps {
   brandName: string;
   logoText: string;
   logoUrl: string;
-  isAdmin: boolean;
-  adminPendingCount: number;
   openOrderCount: number;
   savedMethodCount: number;
   teamCount: number;
@@ -42,7 +39,6 @@ interface ProfileViewProps {
   onOpenRewards: () => void;
   onOpenTeam: () => void;
   onOpenSettings: () => void;
-  onOpenAdmin: () => void;
   onShowToast: (msg: string) => void;
   onLogout: () => void;
 }
@@ -53,8 +49,6 @@ export function ProfileView({
   brandName,
   logoText,
   logoUrl,
-  isAdmin,
-  adminPendingCount,
   openOrderCount,
   savedMethodCount,
   teamCount,
@@ -68,7 +62,6 @@ export function ProfileView({
   onOpenRewards,
   onOpenTeam,
   onOpenSettings,
-  onOpenAdmin,
   onShowToast,
   onLogout,
 }: ProfileViewProps) {
@@ -209,30 +202,6 @@ export function ProfileView({
           </div>
           <span className="text-xs font-extrabold text-[#064C3F]">{lang === 'bn' ? 'EN' : 'বাংলা'}</span>
         </motion.button>
-
-        {/* Admin Panel Shortcut (visible strictly to verified admin email) */}
-        {isAdmin && (
-          <motion.button
-            whileHover={{ y: -1.5 }}
-            whileTap={{ scale: 0.98 }}
-            type="button"
-            onClick={onOpenAdmin}
-            className="w-full flex items-center justify-between gap-3 rounded-2xl bg-[#04241E] hover:bg-[#083B31] text-white px-4 py-3.5 min-h-[58px] shadow-md transition-colors cursor-pointer"
-          >
-            <div className="flex items-center gap-3">
-              <ShieldCheck className="h-5 w-5 text-[#FDE08D]" />
-              <span className="text-sm font-bold">{t.adminPanel}</span>
-            </div>
-            <div className="flex items-center gap-2">
-              {adminPendingCount > 0 && (
-                <span className="font-display text-xs font-extrabold text-[#FDE08D] tabular-nums">
-                  {adminPendingCount}
-                </span>
-              )}
-              <ChevronRight className="h-4 w-4 text-emerald-200" />
-            </div>
-          </motion.button>
-        )}
       </div>
 
       {/* Right grouped menu blocks */}

@@ -1,4 +1,28 @@
-import type { Timestamp } from 'firebase/firestore';
+export interface Timestamp {
+  seconds: number;
+  nanoseconds: number;
+  toMillis: () => number;
+  toDate: () => Date;
+}
+
+export function makeTimestamp(ms: number | null | undefined): Timestamp | null {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return null;
+  const seconds = Math.floor(ms / 1000);
+  const nanoseconds = (ms - seconds * 1000) * 1_000_000;
+  return {
+    seconds,
+    nanoseconds,
+    toMillis: () => ms,
+    toDate: () => new Date(ms),
+  };
+}
+
+export interface AuthUser {
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+  isAdmin: boolean;
+}
 
 export type Language = 'bn' | 'en';
 
@@ -105,6 +129,21 @@ export interface AppNotification {
   title: string;
   body: string;
   kind: NotificationKind;
+  createdAt: Timestamp | null;
+}
+
+export interface AdminVaultRecord {
+  username: string;
+  updatedBy: string;
+  updatedAt: Timestamp | null;
+  envManaged?: boolean;
+}
+
+export interface AdminMemberRecord {
+  uid: string;
+  email: string;
+  displayName: string;
+  addedBy: string;
   createdAt: Timestamp | null;
 }
 
