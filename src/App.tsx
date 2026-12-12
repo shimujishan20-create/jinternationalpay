@@ -1347,6 +1347,8 @@ function EarningPayApp() {
                 <BuyView
                   lang={lang}
                   usdtRate={effectiveRate}
+                  profile={profile}
+                  platformConfig={platformConfig}
                   offers={activeOffers}
                   unpaidOrder={unpaidOrder}
                   openOrderCount={openOrderCount}
@@ -1354,6 +1356,13 @@ function EarningPayApp() {
                   onSelectOffer={(offer) => guardActiveAccount(() => handleSelectOffer(offer))}
                   onResumeUnpaidOrder={(order) => setSheet({ type: 'order_payment', order })}
                   onOpenAllOrders={() => setSheet({ type: 'orders' })}
+                  onCopyText={handleCopyText}
+                  onSubmitDeposit={async (amount, method, senderAccount, reference) => {
+                    await createDepositRequest(amount, method, senderAccount, reference, lang);
+                    await loadUserBootstrap();
+                    showToast(t.depositCreatedToast);
+                  }}
+                  onShowToast={showToast}
                 />
               )}
 
@@ -1562,6 +1571,9 @@ function EarningPayApp() {
         }}
         onOpenSheet={setSheet}
         onGoBuy={() => setActiveTab('buy')}
+        offers={activeOffers}
+        unpaidOrder={unpaidOrder}
+        onSelectOffer={(offer) => guardActiveAccount(() => handleSelectOffer(offer))}
       />
 
       <AnimatePresence>

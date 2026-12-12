@@ -387,7 +387,7 @@ export const DEFAULT_PLATFORM_CONFIG: PlatformConfig = {
   maintenanceMode: false,
   maintenanceMessage: '',
   supportUrl: '',
-  usdtRate: 0,
+  usdtRate: 120,
   defaultBonusRate: 0,
   minDeposit: 1,
   minWithdraw: 5,

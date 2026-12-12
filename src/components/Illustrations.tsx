@@ -412,3 +412,37 @@ export function TetherBadge({ size = 40 }: { size?: number }) {
     </div>
   );
 }
+
+export function ChannelMiniIcon({ name }: { name: string }) {
+  const lower = name.toLowerCase();
+  if (lower.includes('binance')) {
+    return (
+      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#121619]">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M12 4L7.2 8.8L9 10.6L12 7.6L15 10.6L16.8 8.8L12 4Z" fill="#F3BA2F" />
+          <path d="M12 20L7.2 15.2L9 13.4L12 16.4L15 13.4L16.8 15.2L12 20Z" fill="#F3BA2F" />
+          <path d="M4 12L5.8 10.2L7.6 12L5.8 13.8L4 12Z" fill="#F3BA2F" />
+          <path d="M16.4 12L18.2 10.2L20 12L18.2 13.8L16.4 12Z" fill="#F3BA2F" />
+          <path d="M12 9.9L14.1 12L12 14.1L9.9 12L12 9.9Z" fill="#F3BA2F" />
+        </svg>
+      </span>
+    );
+  }
+  if (
+    lower.includes('usdt') ||
+    lower.includes('trc') ||
+    lower.includes('bep') ||
+    lower.includes('erc')
+  ) {
+    return <TetherBadge size={28} />;
+  }
+  return (
+    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#E3F2EC] text-[#0B6B53]">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1" />
+        <path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4" />
+      </svg>
+    </span>
+  );
+}
+
