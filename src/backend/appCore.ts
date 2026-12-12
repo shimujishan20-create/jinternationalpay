@@ -233,6 +233,7 @@ const SCHEMA_STATEMENTS: string[] = [
     bonus_percent REAL NOT NULL DEFAULT 0,
     min_deposit_required REAL NOT NULL DEFAULT 0,
     min_orders_required INTEGER NOT NULL DEFAULT 0,
+    min_referrals_required INTEGER NOT NULL DEFAULT 0,
     frequency TEXT NOT NULL DEFAULT 'once',
     badge_text TEXT NOT NULL DEFAULT '',
     enabled INTEGER NOT NULL DEFAULT 1,
@@ -601,6 +602,7 @@ function mapRewardRow(row: DbRow) {
     bonusPercent: roundMoney(Number(row.bonus_percent || 0)),
     minDepositRequired: roundMoney(Number(row.min_deposit_required || 0)),
     minOrdersRequired: Math.max(0, Math.round(Number(row.min_orders_required || 0))),
+    minReferralsRequired: Math.max(0, Math.round(Number(row.min_referrals_required || 0))),
     frequency: row.frequency === 'daily' ? 'daily' : row.frequency === 'unlimited' ? 'unlimited' : 'once',
     badgeText: String(row.badge_text || ''),
     enabled: Boolean(row.enabled),
@@ -689,6 +691,11 @@ export function initDatabaseSchema(db: SqlAdapter): void {
   for (const stmt of SCHEMA_STATEMENTS) {
     db.exec(stmt);
   }
+  try {
+    db.exec('ALTER TABLE rewards ADD COLUMN min_referrals_required INTEGER NOT NULL DEFAULT 0');
+  } catch {
+    // Column already exists
+  }
   const now = Date.now();
   const cfgRow = db.get<{ id: string }>('SELECT id FROM platform_config WHERE id = ?', 'main');
   if (!cfgRow) {
@@ -718,6 +725,80 @@ export function initDatabaseSchema(db: SqlAdapter): void {
         offer.settlementMins,
         offer.verifiedMerchant,
         idx + 1,
+        now
+      );
+    }
+  }
+  const rewardCount = db.get<{ cnt: number }>('SELECT COUNT(*) as cnt FROM rewards');
+  if (!rewardCount || Number(rewardCount.cnt) === 0) {
+    const defaultRewards = [
+      {
+        id: 'rwd_task_complete',
+        title: 'টাস্ক কমপ্লিট বোনাস',
+        description: 'সফলভাবে টাস্ক সম্পন্ন করে সরাসরি আপনার একাউন্টে অতিরিক্ত নগদ রিওয়ার্ড ক্লেইম করুন।',
+        category: 'task_complete',
+        rewardAmount: 2.0,
+        bonusPercent: 0,
+        minDepositRequired: 0,
+        minOrdersRequired: 3,
+        minReferralsRequired: 0,
+        frequency: 'daily',
+        badgeText: 'টাস্ক বোনাস',
+        enabled: 1,
+        sortOrder: 1,
+      },
+      {
+        id: 'rwd_refer_complete',
+        title: 'রেফার কমপ্লিট বোনাস (মিনিমাম ৮টি টাস্ক)',
+        description: 'টিম সদস্যদের রেফার করুন এবং কমপক্ষে ৮টি টাস্ক সম্পন্ন করে এক্সক্লুসিভ রিওয়ার্ড লুফে নিন।',
+        category: 'refer_complete',
+        rewardAmount: 5.0,
+        bonusPercent: 0,
+        minDepositRequired: 0,
+        minOrdersRequired: 8,
+        minReferralsRequired: 1,
+        frequency: 'once',
+        badgeText: '৮টি টাস্ক আবশ্যক',
+        enabled: 1,
+        sortOrder: 2,
+      },
+      {
+        id: 'rwd_deposit_bonus',
+        title: 'ডিপোজিট বোনাস',
+        description: 'যেকোনো অনুমোদিত ডিপোজিট বা জমার বিপরীতে অতিরিক্ত ব্যালেন্স বোনাস পেয়ে যান।',
+        category: 'deposit_bonus',
+        rewardAmount: 3.0,
+        bonusPercent: 5,
+        minDepositRequired: 10,
+        minOrdersRequired: 0,
+        minReferralsRequired: 0,
+        frequency: 'once',
+        badgeText: 'জমা বোনাস',
+        enabled: 1,
+        sortOrder: 3,
+      },
+    ];
+    for (const r of defaultRewards) {
+      db.run(
+        `INSERT INTO rewards (
+          id, title, description, category, reward_amount, bonus_percent,
+          min_deposit_required, min_orders_required, min_referrals_required, frequency, badge_text,
+          enabled, sort_order, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        r.id,
+        r.title,
+        r.description,
+        r.category,
+        r.rewardAmount,
+        r.bonusPercent,
+        r.minDepositRequired,
+        r.minOrdersRequired,
+        r.minReferralsRequired,
+        r.frequency,
+        r.badgeText,
+        r.enabled,
+        r.sortOrder,
+        now,
         now
       );
     }
@@ -1424,6 +1505,32 @@ export function createApiEngine(db: SqlAdapter, env: BackendEnv) {
         )
         .map(mapNotifRow);
       const teamRow = db.get<{ cnt: number }>('SELECT COUNT(*) as cnt FROM users WHERE referred_by = ?', profile.referralCode);
+      const teamUserRows = db.all(
+        'SELECT uid, short_code, email, display_name, total_deposit, total_income, created_at FROM users WHERE referred_by = ? ORDER BY created_at DESC LIMIT 100',
+        profile.referralCode
+      );
+      const lvl1Percent = platformConfig.referralLevels[0]?.percent ?? 5;
+      const teamMembers = teamUserRows.map((u: any) => {
+        const dep = Number(u.total_deposit || 0);
+        const commRow = db.get<{ sum_comm: number }>(
+          "SELECT SUM(amount) as sum_comm FROM transactions WHERE user_id = ? AND type = 'bonus' AND method = 'Referral' AND sender_account = ?",
+          uid,
+          String(u.short_code)
+        );
+        const recordedComm = Number(commRow?.sum_comm || 0);
+        const calculatedComm = roundMoney((dep * lvl1Percent) / 100);
+        const commissionEarned = recordedComm > 0 ? roundMoney(recordedComm) : calculatedComm;
+        return {
+          uid: String(u.uid),
+          shortCode: String(u.short_code),
+          emailMasked: maskEmail(String(u.email)),
+          displayName: String(u.display_name),
+          totalDeposit: dep,
+          totalIncome: Number(u.total_income || 0),
+          commissionEarned,
+          createdAtMs: Number(u.created_at),
+        };
+      });
       const rewards = db
         .all('SELECT * FROM rewards WHERE enabled = 1 ORDER BY sort_order ASC, created_at DESC LIMIT 60')
         .map(mapRewardRow);
@@ -1456,6 +1563,7 @@ export function createApiEngine(db: SqlAdapter, env: BackendEnv) {
         rewardClaims,
         completedOrderCount: Number(completedOrderRow?.cnt || 0),
         teamCount: Number(teamRow?.cnt || 0),
+        teamMembers,
       });
     }
 
@@ -2043,6 +2151,7 @@ export function createApiEngine(db: SqlAdapter, env: BackendEnv) {
           const totalDeposit = roundMoney(Number(fresh.total_deposit || 0));
           const minDep = roundMoney(Number(reward.min_deposit_required || 0));
           const minOrd = Math.max(0, Math.round(Number(reward.min_orders_required || 0)));
+          const minRef = Math.max(0, Math.round(Number(reward.min_referrals_required || 0)));
 
           if (totalDeposit < minDep) throw new Error('DEPOSIT_REQUIREMENT_NOT_MET');
 
@@ -2052,6 +2161,12 @@ export function createApiEngine(db: SqlAdapter, env: BackendEnv) {
           );
           const completedOrders = Number(completedRow?.cnt || 0);
           if (completedOrders < minOrd) throw new Error('ORDER_REQUIREMENT_NOT_MET');
+
+          if (minRef > 0) {
+            const teamRow = db.get<{ cnt: number }>('SELECT COUNT(*) as cnt FROM users WHERE referred_by = ?', String(fresh.referral_code || ''));
+            const teamCount = Number(teamRow?.cnt || 0);
+            if (teamCount < minRef) throw new Error('REFERRAL_REQUIREMENT_NOT_MET');
+          }
 
           const freq = String(reward.frequency || 'once');
           const totalClaimsRow = db.get<{ cnt: number }>(
@@ -2695,6 +2810,8 @@ export function createApiEngine(db: SqlAdapter, env: BackendEnv) {
       const title = String(body.title || '').trim().slice(0, 80);
       const description = String(body.description || '').trim().slice(0, 260);
       const category =
+        body.category === 'task_complete' ||
+        body.category === 'refer_complete' ||
         body.category === 'deposit_bonus' ||
         body.category === 'package_bonus' ||
         body.category === 'milestone'
@@ -2716,6 +2833,10 @@ export function createApiEngine(db: SqlAdapter, env: BackendEnv) {
         0,
         Math.min(10000, Math.round(Number.isFinite(Number(body.minOrdersRequired)) ? Number(body.minOrdersRequired) : 0))
       );
+      const minReferralsRequired = Math.max(
+        0,
+        Math.min(10000, Math.round(Number.isFinite(Number(body.minReferralsRequired)) ? Number(body.minReferralsRequired) : 0))
+      );
       const frequency =
         body.frequency === 'daily' || body.frequency === 'unlimited' ? body.frequency : 'once';
       const badgeText = String(body.badgeText || '').trim().slice(0, 32);
@@ -2733,9 +2854,9 @@ export function createApiEngine(db: SqlAdapter, env: BackendEnv) {
       db.run(
         `INSERT INTO rewards (
           id, title, description, category, reward_amount, bonus_percent,
-          min_deposit_required, min_orders_required, frequency, badge_text,
+          min_deposit_required, min_orders_required, min_referrals_required, frequency, badge_text,
           enabled, sort_order, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           title = excluded.title,
           description = excluded.description,
@@ -2744,6 +2865,7 @@ export function createApiEngine(db: SqlAdapter, env: BackendEnv) {
           bonus_percent = excluded.bonus_percent,
           min_deposit_required = excluded.min_deposit_required,
           min_orders_required = excluded.min_orders_required,
+          min_referrals_required = excluded.min_referrals_required,
           frequency = excluded.frequency,
           badge_text = excluded.badge_text,
           enabled = excluded.enabled,
@@ -2757,6 +2879,7 @@ export function createApiEngine(db: SqlAdapter, env: BackendEnv) {
         bonusPercent,
         minDepositRequired,
         minOrdersRequired,
+        minReferralsRequired,
         frequency,
         badgeText,
         enabled,

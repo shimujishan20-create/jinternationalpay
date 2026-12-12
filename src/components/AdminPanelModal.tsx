@@ -165,11 +165,12 @@ function emptyRewardDraft(nextSort: number): Omit<PlatformReward, 'createdAt' | 
     id: '',
     title: '',
     description: '',
-    category: 'deposit_bonus',
-    rewardAmount: 1,
+    category: 'task_complete',
+    rewardAmount: 2,
     bonusPercent: 0,
     minDepositRequired: 0,
     minOrdersRequired: 0,
+    minReferralsRequired: 0,
     frequency: 'once',
     badgeText: '',
     enabled: true,
@@ -1967,8 +1968,14 @@ export function AdminPanelModal({
                             }
                             className="w-full min-h-[42px] rounded-xl bg-[#F3F7F5] px-3 text-xs font-semibold"
                           >
+                            <option value="task_complete">
+                              {bn ? '১/ টাক্স কমপ্লিট বোনাস' : '1/ Task Complete Bonus'}
+                            </option>
+                            <option value="refer_complete">
+                              {bn ? '২/ রেফার কমপ্লিট (মিনিমাম টাস্ক)' : '2/ Refer Complete (Min Tasks)'}
+                            </option>
                             <option value="deposit_bonus">
-                              {bn ? 'ডিপোজিট / জমা বোনাস' : 'Deposit Bonus'}
+                              {bn ? '৩/ ডিপোজিট / জমা বোনাস' : '3/ Deposit Bonus'}
                             </option>
                             <option value="package_bonus">
                               {bn ? 'প্যাকেজ অর্ডার বোনাস' : 'Package Order Bonus'}
@@ -2009,7 +2016,7 @@ export function AdminPanelModal({
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
                         <div>
                           <label className="block text-[11px] font-bold text-[#415750] mb-1">
                             {bn ? 'পুরস্কার ($) *' : 'Reward (USD) *'}
@@ -2032,7 +2039,7 @@ export function AdminPanelModal({
 
                         <div>
                           <label className="block text-[11px] font-bold text-[#415750] mb-1">
-                            {bn ? 'বোনাস ব্যাজ (%)' : 'Bonus Rate (%)'}
+                            {bn ? 'বোনাস হার (%)' : 'Bonus Rate (%)'}
                           </label>
                           <input
                             type="number"
@@ -2052,7 +2059,7 @@ export function AdminPanelModal({
 
                         <div>
                           <label className="block text-[11px] font-bold text-[#415750] mb-1">
-                            {bn ? 'ন্যূনতম মোট জমা ($)' : 'Min Deposit ($)'}
+                            {bn ? 'ন্যূনতম জমা ($)' : 'Min Deposit ($)'}
                           </label>
                           <input
                             type="number"
@@ -2071,7 +2078,7 @@ export function AdminPanelModal({
 
                         <div>
                           <label className="block text-[11px] font-bold text-[#415750] mb-1">
-                            {bn ? 'ন্যূনতম অর্ডার সংখ্যা' : 'Min Orders'}
+                            {bn ? 'ন্যূনতম টাস্ক সংখ্যা' : 'Min Tasks'}
                           </label>
                           <input
                             type="number"
@@ -2082,6 +2089,25 @@ export function AdminPanelModal({
                               setEditingReward({
                                 ...editingReward,
                                 minOrdersRequired: Math.max(0, Math.round(Number(e.target.value) || 0)),
+                              })
+                            }
+                            className="w-full min-h-[42px] rounded-xl bg-[#F3F7F5] px-3 text-xs font-bold tabular-nums"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-bold text-[#415750] mb-1">
+                            {bn ? 'ন্যূনতম রেফার সংখ্যা' : 'Min Referrals'}
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            step="1"
+                            value={editingReward.minReferralsRequired ?? 0}
+                            onChange={(e) =>
+                              setEditingReward({
+                                ...editingReward,
+                                minReferralsRequired: Math.max(0, Math.round(Number(e.target.value) || 0)),
                               })
                             }
                             className="w-full min-h-[42px] rounded-xl bg-[#F3F7F5] px-3 text-xs font-bold tabular-nums"
@@ -2215,10 +2241,18 @@ export function AdminPanelModal({
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                       {sortedRewards.map((r) => {
                         const catLabel =
-                          r.category === 'deposit_bonus'
+                          r.category === 'task_complete'
                             ? bn
-                              ? 'ডিপোজিট বোনাস'
-                              : 'Deposit Bonus'
+                              ? '১/ টাক্স কমপ্লিট'
+                              : '1/ Task Complete'
+                            : r.category === 'refer_complete'
+                            ? bn
+                              ? '২/ রেফার কমপ্লিট'
+                              : '2/ Refer Complete'
+                            : r.category === 'deposit_bonus'
+                            ? bn
+                              ? '৩/ ডিপোজিট বোনাস'
+                              : '3/ Deposit Bonus'
                             : r.category === 'package_bonus'
                             ? bn
                               ? 'প্যাকেজ বোনাস'
@@ -2274,7 +2308,8 @@ export function AdminPanelModal({
                                 {r.minDepositRequired > 0
                                   ? ` · Min Dep $${formatUsd(r.minDepositRequired)}`
                                   : ''}
-                                {r.minOrdersRequired > 0 ? ` · Min Orders ${r.minOrdersRequired}` : ''}
+                                {r.minOrdersRequired > 0 ? ` · Min Tasks ${r.minOrdersRequired}` : ''}
+                                {(r.minReferralsRequired ?? 0) > 0 ? ` · Min Referrals ${r.minReferralsRequired}` : ''}
                               </p>
                             </div>
                             <div className="flex items-center gap-1.5 shrink-0">

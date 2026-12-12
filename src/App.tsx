@@ -91,6 +91,7 @@ import {
   type PlatformReward,
   type RewardClaimSummary,
   type SupportMessage,
+  type TeamMember,
   type UsdtOffer,
   type UsdtOrder,
   type UserProfile,
@@ -157,6 +158,7 @@ function EarningPayApp() {
   const [rewardClaims, setRewardClaims] = useState<Record<string, RewardClaimSummary>>({});
   const [completedOrderCount, setCompletedOrderCount] = useState(0);
   const [teamCount, setTeamCount] = useState(0);
+  const [teamMembers, setTeamMembers] = useState<TeamMember[]>([]);
 
   // Standalone /admin state
   const [adminStatusLoaded, setAdminStatusLoaded] = useState(false);
@@ -266,6 +268,7 @@ function EarningPayApp() {
     setRewardClaims(data.rewardClaims);
     setCompletedOrderCount(data.completedOrderCount);
     setTeamCount(data.teamCount);
+    setTeamMembers(data.teamMembers);
     if (data.profile.language === 'bn' || data.profile.language === 'en') {
       setLang(data.profile.language);
     }
@@ -496,12 +499,16 @@ function EarningPayApp() {
         (r.frequency === 'once' && (claim?.claimCount ?? 0) > 0) ||
         (r.frequency === 'daily' && claim?.lastClaimedDate === today);
       if (alreadyClaimed) continue;
-      if (profile.totalDeposit >= r.minDepositRequired && completedOrderCount >= r.minOrdersRequired) {
+      if (
+        (r.minDepositRequired <= 0 || profile.totalDeposit >= r.minDepositRequired) &&
+        (r.minOrdersRequired <= 0 || completedOrderCount >= r.minOrdersRequired) &&
+        (!r.minReferralsRequired || teamCount >= r.minReferralsRequired)
+      ) {
         count += 1;
       }
     }
     return count;
-  }, [profile, platformConfig.dailyCheckInBonus, rewards, rewardClaims, completedOrderCount]);
+  }, [profile, platformConfig.dailyCheckInBonus, rewards, rewardClaims, completedOrderCount, teamCount]);
 
   const isSuspended = profile?.accountStatus === 'suspended';
   const effectiveRate = platformConfig.usdtRate > 0 ? platformConfig.usdtRate : profile?.usdtRate ?? 0;
@@ -1056,6 +1063,7 @@ function EarningPayApp() {
           rewardClaims={{}}
           completedOrderCount={0}
           teamCount={0}
+          teamMembers={[]}
           nowMs={nowMs}
           onCopyText={handleCopyText}
           onShowToast={showToast}
@@ -1518,6 +1526,7 @@ function EarningPayApp() {
         rewardClaims={rewardClaims}
         completedOrderCount={completedOrderCount}
         teamCount={teamCount}
+        teamMembers={teamMembers}
         nowMs={nowMs}
         onCopyText={handleCopyText}
         onShowToast={showToast}

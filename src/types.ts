@@ -56,7 +56,13 @@ export type NotificationKind = 'info' | 'bonus' | 'order' | 'warning';
 
 export type HeroSlideAction = 'buy' | 'rewards' | 'team' | 'deposit';
 
-export type RewardCategory = 'deposit_bonus' | 'package_bonus' | 'milestone' | 'promo';
+export type RewardCategory =
+  | 'task_complete'
+  | 'refer_complete'
+  | 'deposit_bonus'
+  | 'package_bonus'
+  | 'milestone'
+  | 'promo';
 
 export type RewardFrequency = 'once' | 'daily' | 'unlimited';
 
@@ -69,6 +75,7 @@ export interface PlatformReward {
   bonusPercent: number;
   minDepositRequired: number;
   minOrdersRequired: number;
+  minReferralsRequired?: number;
   frequency: RewardFrequency;
   badgeText: string;
   enabled: boolean;
@@ -156,6 +163,17 @@ export interface AppNotification {
   title: string;
   body: string;
   kind: NotificationKind;
+  createdAt: Timestamp | null;
+}
+
+export interface TeamMember {
+  uid: string;
+  shortCode: string;
+  emailMasked: string;
+  displayName: string;
+  totalDeposit: number;
+  totalIncome: number;
+  commissionEarned: number;
   createdAt: Timestamp | null;
 }
 

@@ -46,6 +46,7 @@ import {
   type PlatformReward,
   type RewardClaimSummary,
   type SupportMessage,
+  type TeamMember,
   type UsdtOffer,
   type UsdtOrder,
   type UserProfile,
@@ -156,6 +157,7 @@ interface ActionModalsProps {
   rewardClaims: Record<string, RewardClaimSummary>;
   completedOrderCount: number;
   teamCount: number;
+  teamMembers: TeamMember[];
   nowMs: number;
   onCopyText: (value: string) => void;
   onShowToast?: (message: string) => void;
@@ -209,6 +211,7 @@ export function ActionModals({
   rewardClaims,
   completedOrderCount,
   teamCount,
+  teamMembers,
   nowMs,
   onCopyText,
   onShowToast,
@@ -1606,30 +1609,33 @@ export function ActionModals({
           <div className="space-y-3 border-t border-[#EEF4F1] pt-4">
             <p className="text-xs font-bold text-[#415750]">{t.addNewMethod}</p>
             <div className="flex flex-wrap gap-2">
-              {withdrawChannels.map((ch) => {
-                const isBinance = ch.name.toLowerCase().includes('binance');
-                const selected = pmProvider === ch.name;
-                return (
-                  <button
-                    key={ch.id}
-                    type="button"
-                    onClick={() => {
-                      setPmProvider(ch.name);
-                      setPmErr('');
-                    }}
-                    className={`inline-flex items-center gap-1.5 min-h-[38px] rounded-xl px-3 text-xs font-bold cursor-pointer transition-colors ${
-                      selected
-                        ? 'bg-[#0B6B53] text-white shadow-xs'
-                        : isBinance
-                        ? 'bg-[#FFF8E6] text-[#10231D] border border-[#F3BA2F]/50'
-                        : 'bg-[#F3F8F6] text-[#10231D]'
-                    }`}
-                  >
-                    <ChannelMiniIcon name={ch.name} />
-                    <span>{ch.name}</span>
-                  </button>
-                );
-              })}
+              {withdrawChannels
+                .filter(
+                  (ch) =>
+                    !ch.name.toLowerCase().includes('binance') &&
+                    !ch.name.toLowerCase().includes('usdt')
+                )
+                .map((ch) => {
+                  const selected = pmProvider === ch.name;
+                  return (
+                    <button
+                      key={ch.id}
+                      type="button"
+                      onClick={() => {
+                        setPmProvider(ch.name);
+                        setPmErr('');
+                      }}
+                      className={`inline-flex items-center gap-1.5 min-h-[38px] rounded-xl px-3 text-xs font-bold cursor-pointer transition-colors ${
+                        selected
+                          ? 'bg-[#0B6B53] text-white shadow-xs'
+                          : 'bg-[#F3F8F6] text-[#10231D]'
+                      }`}
+                    >
+                      <ChannelMiniIcon name={ch.name} />
+                      <span>{ch.name}</span>
+                    </button>
+                  );
+                })}
             </div>
             <input
               type="text"
@@ -1871,9 +1877,11 @@ export function ActionModals({
                 const claim = rewardClaims[rw.id];
                 const claimCount = claim?.claimCount ?? 0;
                 const claimedToday = claim?.lastClaimedDate === todayIso;
-                const meetsDeposit = profile.totalDeposit >= rw.minDepositRequired;
-                const meetsOrders = completedOrderCount >= rw.minOrdersRequired;
-                const requirementsMet = meetsDeposit && meetsOrders;
+                const meetsDeposit = rw.minDepositRequired <= 0 || profile.totalDeposit >= rw.minDepositRequired;
+                const meetsOrders = rw.minOrdersRequired <= 0 || completedOrderCount >= rw.minOrdersRequired;
+                const minRef = rw.minReferralsRequired ?? 0;
+                const meetsReferrals = minRef <= 0 || teamCount >= minRef;
+                const requirementsMet = meetsDeposit && meetsOrders && meetsReferrals;
 
                 const alreadyClaimed =
                   rw.frequency === 'once'
@@ -1885,17 +1893,25 @@ export function ActionModals({
                     : claimedToday;
 
                 const catLabel =
-                  rw.category === 'deposit_bonus'
+                  rw.category === 'task_complete'
                     ? bn
-                      ? 'জমা বোনাস'
-                      : 'Deposit Bonus'
+                      ? '১/ টাক্স কমপ্লিট'
+                      : '1/ Task Complete'
+                    : rw.category === 'refer_complete'
+                    ? bn
+                      ? '২/ রেফার কমপ্লিট'
+                      : '2/ Refer Complete'
+                    : rw.category === 'deposit_bonus'
+                    ? bn
+                      ? '৩/ ডিপোজিট বোনাস'
+                      : '3/ Deposit Bonus'
                     : rw.category === 'package_bonus'
                     ? bn
                       ? 'প্যাকেজ বোনাস'
                       : 'Package Bonus'
                     : rw.category === 'milestone'
                     ? bn
-                      ? 'মাইলস্টোন পুরস্কার'
+                      ? 'মাইলস্টোন'
                       : 'Milestone'
                     : bn
                     ? 'বিশেষ অফার'
@@ -1939,7 +1955,7 @@ export function ActionModals({
                       </div>
                     </div>
 
-                    {(rw.minDepositRequired > 0 || rw.minOrdersRequired > 0) && (
+                    {(rw.minDepositRequired > 0 || rw.minOrdersRequired > 0 || minRef > 0) && (
                       <div className="space-y-1.5 rounded-xl bg-[#F5F9F7] p-2.5 text-[11px]">
                         {rw.minDepositRequired > 0 && (
                           <div>
@@ -1966,7 +1982,7 @@ export function ActionModals({
                         {rw.minOrdersRequired > 0 && (
                           <div>
                             <div className="flex justify-between text-[#415750] font-semibold">
-                              <span>{t.ordersProgressLabel}</span>
+                              <span>{bn ? 'টাস্ক সম্পন্ন:' : 'Tasks Completed:'}</span>
                               <span className="tabular-nums">
                                 {Math.min(completedOrderCount, rw.minOrdersRequired)} /{' '}
                                 {rw.minOrdersRequired}
@@ -1979,6 +1995,27 @@ export function ActionModals({
                                   width: `${Math.min(
                                     100,
                                     (completedOrderCount / Math.max(1, rw.minOrdersRequired)) * 100
+                                  )}%`,
+                                }}
+                              />
+                            </div>
+                          </div>
+                        )}
+                        {minRef > 0 && (
+                          <div>
+                            <div className="flex justify-between text-[#415750] font-semibold">
+                              <span>{bn ? 'রেফারকৃত সদস্য:' : 'Referrals:'}</span>
+                              <span className="tabular-nums">
+                                {Math.min(teamCount, minRef)} / {minRef}
+                              </span>
+                            </div>
+                            <div className="mt-1 h-1.5 rounded-full bg-[#DDEBE4] overflow-hidden">
+                              <div
+                                className="h-full rounded-full bg-[#0B6B53]"
+                                style={{
+                                  width: `${Math.min(
+                                    100,
+                                    (teamCount / Math.max(1, minRef)) * 100
                                   )}%`,
                                 }}
                               />
@@ -2275,6 +2312,72 @@ export function ActionModals({
                   {profile.referredBy || t.none}
                 </p>
               </div>
+            </div>
+
+            {/* Referred Team Members List */}
+            <div className="space-y-3 pt-1">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-bold text-[#10231D]">
+                  {bn ? 'রেফারকৃত টিম সদস্য তালিকা' : 'Referred Team Members List'}
+                </p>
+                <span className="rounded-full bg-[#0B6B53]/10 px-2.5 py-0.5 text-[11px] font-extrabold text-[#0B6B53]">
+                  {teamMembers.length} {bn ? 'জন' : 'Members'}
+                </span>
+              </div>
+
+              {teamMembers.length === 0 ? (
+                <div className="rounded-2xl bg-[#ECF5F1] p-6 text-center text-xs text-[#5A6E67]">
+                  {bn
+                    ? 'আপনার টিমে এখনো কোনো সদস্য যোগ হয়নি। আপনার রেফারেল লিংক বা কোড শেয়ার করুন।'
+                    : 'No team members joined yet. Share your referral link or code to invite friends.'}
+                </div>
+              ) : (
+                <div className="space-y-2.5 max-h-[300px] overflow-y-auto pr-1">
+                  {teamMembers.map((member) => (
+                    <div
+                      key={member.uid}
+                      className="rounded-2xl bg-white border border-[#DCEAE4] p-3.5 shadow-xs space-y-2 transition-all hover:border-[#0B6B53]/40 hover:shadow-sm"
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#064C3F] to-[#0E836A] font-display text-xs font-black text-white shadow-xs">
+                            {member.displayName ? member.displayName.slice(0, 2).toUpperCase() : 'TM'}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-xs sm:text-sm font-extrabold text-[#10231D] truncate">
+                              {member.displayName}
+                            </p>
+                            <p className="text-[11px] font-semibold text-[#5A6E67] truncate tabular-nums">
+                              ID: {member.shortCode} · {member.emailMasked}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="text-right shrink-0">
+                          <p className="font-display text-xs sm:text-sm font-extrabold text-[#0B6B53] tabular-nums">
+                            +{formatUsd(member.commissionEarned)} USD
+                          </p>
+                          <span className="inline-flex items-center rounded-md bg-[#E8F6F0] px-1.5 py-0.5 text-[10px] font-extrabold text-[#0B6B53]">
+                            {bn ? 'কমিশন অর্জিত' : 'Commission Earned'}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 border-t border-[#EEF4F1] pt-2 text-[11px] text-[#5A6E67]">
+                        <span>
+                          {bn ? 'মোট ডিপোজিট:' : 'Total Deposit:'}{' '}
+                          <strong className="text-[#10231D] tabular-nums">
+                            {formatUsd(member.totalDeposit)} USD
+                          </strong>
+                        </span>
+                        <span className="tabular-nums">
+                          {formatTimestamp(member.createdAt, lang)}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* Commission Levels */}
