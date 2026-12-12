@@ -74,7 +74,7 @@ export const translations = {
     authErrorInvalidCredential: 'ইমেইল অথবা পাসওয়ার্ড সঠিক নয়।',
     authErrorTooManyRequests: 'অনেকবার চেষ্টা করা হয়েছে। কিছুক্ষণ পর আবার চেষ্টা করুন।',
     authErrorEmailDisabled:
-      'লাইভ ইমেইল পাঠানোর সার্ভিস এখনো সেট করা হয়নি। অ্যাডমিন সেটিংস থেকে RESEND_API_KEY যুক্ত করুন।',
+      'লাইভ ইমেইল সেবা সক্রিয় নয়। পাসওয়ার্ড রিসেট করতে সাপোর্টে যোগাযোগ করুন অথবা RESEND_API_KEY সেট করুন।',
     authErrorUserNotFound: 'এই ইমেইলে কোনো একাউন্ট পাওয়া যায়নি।',
     authErrorGeneric: 'সাইন-ইন করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।',
     signingIn: 'প্রবেশ করা হচ্ছে...',
@@ -360,7 +360,7 @@ export const translations = {
     authErrorInvalidCredential: 'Incorrect email or password.',
     authErrorTooManyRequests: 'Too many attempts. Please wait a moment and try again.',
     authErrorEmailDisabled:
-      'Live email delivery is not configured yet. Please add RESEND_API_KEY in Secrets.',
+      'Live email delivery is not configured yet. Please contact support to reset your password or configure RESEND_API_KEY.',
     authErrorUserNotFound: 'No account found with this email address.',
     authErrorGeneric: 'Unable to sign in right now. Please try again.',
     signingIn: 'Signing in...',

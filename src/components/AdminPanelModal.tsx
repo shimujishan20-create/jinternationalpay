@@ -90,6 +90,7 @@ interface AdminPanelModalProps {
     reason: string
   ) => Promise<void>;
   onSetUserStatus: (uid: string, status: AccountStatus) => Promise<void>;
+  onVerifyUserEmail: (uid: string) => Promise<void>;
   onSavePackage: (pkg: Omit<PlatformPackage, 'updatedAt'>) => Promise<void>;
   onDeletePackage: (pkgId: string) => Promise<void>;
   onSeedDefaultPackages: () => Promise<void>;
@@ -159,6 +160,7 @@ export function AdminPanelModal({
   onResolveReview,
   onAdjustUserBalance,
   onSetUserStatus,
+  onVerifyUserEmail,
   onSavePackage,
   onDeletePackage,
   onSeedDefaultPackages,
@@ -812,6 +814,15 @@ export function AdminPanelModal({
                                 <span className="font-display text-[11px] font-bold text-[#0B6B53] tabular-nums">
                                   {u.shortCode}
                                 </span>
+                                {u.emailVerified === false ? (
+                                  <span className="text-[11px] font-bold text-[#B45309]">
+                                    • {bn ? 'ইমেইল অপেক্ষমান' : 'Unverified'}
+                                  </span>
+                                ) : (
+                                  <span className="text-[11px] font-semibold text-[#0B6B53]">
+                                    • {bn ? 'ভেরিফাইড' : 'Verified'}
+                                  </span>
+                                )}
                                 {suspended && (
                                   <span className="text-[11px] font-bold text-[#B42318]">
                                     • {bn ? 'সাসপেন্ডেড' : 'Suspended'}
@@ -832,6 +843,23 @@ export function AdminPanelModal({
                                 ${formatUsd(u.balance)}
                               </p>
                               <div className="flex items-center gap-1.5 flex-wrap">
+                                {u.emailVerified === false && (
+                                  <button
+                                    type="button"
+                                    disabled={busyKey === `ver_${u.uid}`}
+                                    onClick={async () => {
+                                      setBusyKey(`ver_${u.uid}`);
+                                      try {
+                                        await onVerifyUserEmail(u.uid);
+                                      } finally {
+                                        setBusyKey(null);
+                                      }
+                                    }}
+                                    className="min-h-[34px] rounded-lg bg-[#FFFBEB] hover:bg-[#FEF3C7] border border-[#FDE68A] px-2.5 text-[11px] font-bold text-[#92400E] cursor-pointer disabled:opacity-50"
+                                  >
+                                    {bn ? 'ইমেইল ভেরিফাই' : 'Verify Email'}
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => {

@@ -172,6 +172,7 @@ export interface UserProfile {
   shortCode: string;
   email: string;
   displayName: string;
+  emailVerified?: boolean;
   accountStatus?: AccountStatus;
   balance: number;
   totalDeposit: number;

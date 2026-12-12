@@ -1045,17 +1045,21 @@ export function OnboardingAuth({
               </div>
             </div>
 
-            {/* Shown only in development preview when RESEND_API_KEY is not configured yet */}
+            {/* Shown when live email delivery is unavailable or unconfigured */}
             {previewOtpCode && (
               <div className="mt-3.5 flex items-center justify-between gap-2 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] px-3.5 py-2.5 text-xs text-[#92400E]">
                 <span>
-                  {bn ? 'প্রিভিউ যাচাই কোড: ' : 'Preview code: '}
+                  {bn ? 'তাৎক্ষণিক যাচাই কোড: ' : 'Instant verification code: '}
                   <strong className="font-mono text-sm tracking-[0.2em]">{previewOtpCode}</strong>
                 </span>
                 <button
                   type="button"
-                  onClick={() => setVerifyCode(previewOtpCode)}
-                  className="rounded-lg bg-[#FEF3C7] hover:bg-[#FDE68A] px-2.5 py-1 text-[11px] font-bold text-[#78350F] cursor-pointer"
+                  onClick={() => {
+                    setVerifyCode(previewOtpCode);
+                    setLocalError(null);
+                    onClearMessages();
+                  }}
+                  className="rounded-lg bg-[#FEF3C7] hover:bg-[#FDE68A] px-2.5 py-1 text-[11px] font-bold text-[#78350F] cursor-pointer shrink-0"
                 >
                   {bn ? 'কোড বসান' : 'Auto-fill'}
                 </button>

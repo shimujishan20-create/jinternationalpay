@@ -418,6 +418,7 @@ function mapUserRow(row: DbRow) {
     shortCode: String(row.short_code),
     email: String(row.email),
     displayName: String(row.display_name),
+    emailVerified: Boolean(row.email_verified),
     accountStatus: row.account_status === 'suspended' ? 'suspended' : 'active',
     balance: roundMoney(Number(row.balance || 0)),
     totalDeposit: roundMoney(Number(row.total_deposit || 0)),
@@ -748,26 +749,33 @@ export function createApiEngine(db: SqlAdapter, env: BackendEnv) {
         purpose === 'verify'
           ? 'Use the 6-digit verification code below to verify your email address:'
           : 'Use the 6-digit reset code below to set a new password:';
-      const resp = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          from,
-          to: [email],
-          subject,
-          text: `${label}\n\n${code}\n\nThis code expires in 10 minutes.`,
-        }),
-      });
-      if (!resp.ok) {
-        throw new Error('EMAIL_DELIVERY_FAILED');
+      try {
+        const resp = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            from,
+            to: [email],
+            subject,
+            text: `${label}\n\n${code}\n\nThis code expires in 10 minutes.`,
+          }),
+        });
+        if (resp.ok) {
+          return { mode: 'email' };
+        }
+      } catch {
+        // Fall through to graceful fallback handling below
       }
-      return { mode: 'email' };
+      if (purpose === 'verify' || !env.isProd) {
+        return { mode: 'preview', previewCode: code };
+      }
+      throw new Error('EMAIL_DELIVERY_FAILED');
     }
 
-    if (!env.isProd) {
+    if (purpose === 'verify' || !env.isProd) {
       return { mode: 'preview', previewCode: code };
     }
 
@@ -1009,8 +1017,42 @@ export function createApiEngine(db: SqlAdapter, env: BackendEnv) {
         if (!EMAIL_PATTERN.test(email)) return json(req.headers, 400, { code: 'INVALID_EMAIL' });
         if (!validateStrongPassword(password)) return json(req.headers, 400, { code: 'WEAK_PASSWORD' });
 
-        const existing = db.get<{ uid: string }>('SELECT uid FROM users WHERE email = ?', email);
-        if (existing) return json(req.headers, 409, { code: 'EMAIL_IN_USE' });
+        const existing = db.get<DbRow>('SELECT * FROM users WHERE email = ?', email);
+        if (existing) {
+          if (Boolean(existing.email_verified)) {
+            return json(req.headers, 409, { code: 'EMAIL_IN_USE' });
+          }
+          const samePassword = await verifyPasswordAsync(
+            password,
+            String(existing.password_hash),
+            String(existing.password_salt),
+            env.legacyVerifyPassword
+          );
+          if (!samePassword) {
+            return json(req.headers, 409, { code: 'EMAIL_IN_USE' });
+          }
+          const existingUid = String(existing.uid);
+          db.run('UPDATE users SET language = ?, updated_at = ? WHERE uid = ?', lang, Date.now(), existingUid);
+          const delivery = await issueEmailOtp(email, 'verify');
+          const token = await createSession('user', existingUid, email);
+          const cookie = buildSetCookieHeader(USER_COOKIE_NAME, token, Math.floor(USER_SESSION_TTL_MS / 1000));
+          return json(
+            req.headers,
+            200,
+            {
+              token,
+              user: {
+                uid: existingUid,
+                email,
+                emailVerified: false,
+                isAdmin: Boolean(existing.is_admin || email === ADMIN_EMAIL.toLowerCase()),
+              },
+              deliveryMode: delivery.mode,
+              ...(delivery.previewCode ? { previewCode: delivery.previewCode } : {}),
+            },
+            [cookie]
+          );
+        }
 
         let validRef = '';
         if (rawRef.length >= 4) {
@@ -2274,6 +2316,51 @@ export function createApiEngine(db: SqlAdapter, env: BackendEnv) {
       const status = body.status === 'suspended' ? 'suspended' : 'active';
       db.run('UPDATE users SET account_status = ?, updated_at = ? WHERE uid = ?', status, Date.now(), targetUid);
       return json(req.headers, 200, { ok: true });
+    }
+
+    const adminVerifyEmailMatch = /^\/api\/admin\/users\/([^/]+)\/verify-email$/.exec(path);
+    if (method === 'POST' && adminVerifyEmailMatch) {
+      const adminAuth = await requireAdmin(req);
+      if ('status' in adminAuth) return adminAuth;
+      const targetUid = decodeURIComponent(adminVerifyEmailMatch[1]);
+      try {
+        db.transaction(() => {
+          const fresh = db.get<DbRow>('SELECT * FROM users WHERE uid = ?', targetUid);
+          if (!fresh) throw new Error('NOT_FOUND');
+          if (fresh.email_verified) return;
+          const now = Date.now();
+          const cfg = readPlatformConfig();
+          const welcomeBonus = !fresh.welcome_bonus_claimed ? roundMoney(Math.max(0, cfg.welcomeBonus)) : 0;
+          const nextBalance = roundMoney(Number(fresh.balance || 0) + welcomeBonus);
+          db.run(
+            'UPDATE users SET email_verified = 1, welcome_bonus_claimed = 1, balance = ?, updated_at = ? WHERE uid = ?',
+            nextBalance,
+            now,
+            targetUid
+          );
+          db.run('DELETE FROM email_otps WHERE email = ? AND purpose = ?', String(fresh.email), 'verify');
+          if (welcomeBonus > 0) {
+            db.run(
+              `INSERT INTO transactions (
+                id, user_id, type, title, amount, bonus_amount, status,
+                method, sender_account, reference, order_id, reward_rate, created_at, updated_at
+              ) VALUES (?, ?, 'bonus', ?, ?, 0, 'completed', 'System', '', 'WELCOME', '', 0, ?, ?)`,
+              newId('tx'),
+              targetUid,
+              fresh.language === 'en' ? 'Welcome Bonus' : 'ওয়েলকাম বোনাস',
+              welcomeBonus,
+              now,
+              now
+            );
+          }
+        });
+        return json(req.headers, 200, { ok: true });
+      } catch (err) {
+        if (err instanceof Error && err.message === 'NOT_FOUND') {
+          return json(req.headers, 404, { code: 'NOT_FOUND' });
+        }
+        return json(req.headers, 500, { code: 'SERVER_ERROR' });
+      }
     }
 
     if (method === 'POST' && path === '/api/admin/packages') {

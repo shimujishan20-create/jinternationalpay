@@ -427,6 +427,13 @@ export async function adminSetUserStatus(
   });
 }
 
+export async function adminVerifyUserEmail(targetUid: string): Promise<void> {
+  await apiRequest(`/api/admin/users/${encodeURIComponent(targetUid)}/verify-email`, {
+    method: 'POST',
+    admin: true,
+  });
+}
+
 export async function adminSavePackage(pkg: Omit<PlatformPackage, 'updatedAt'>): Promise<void> {
   await apiRequest('/api/admin/packages', {
     method: 'POST',

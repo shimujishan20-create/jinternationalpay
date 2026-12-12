@@ -42,6 +42,7 @@ import {
   adminSendNotification,
   adminSetUserStatus,
   adminSetupVault,
+  adminVerifyUserEmail,
   cancelPendingDeposit,
   cancelPendingWithdraw,
   cancelUnpaidBuyOrder,
@@ -250,11 +251,21 @@ function EarningPayApp() {
   useEffect(() => {
     let active = true;
     void fetchCurrentUser()
-      .then((current) => {
+      .then(async (current) => {
         if (!active) return;
         setUser(current);
         if (current && !current.emailVerified) {
           setAuthMode('verify_email');
+          if (!isAdminPathNow()) {
+            try {
+              const resend = await resendVerificationCode();
+              if (active && resend.previewCode) {
+                setPreviewOtpCode(resend.previewCode);
+              }
+            } catch {
+              // Ignore rate-limit or transient errors on reload
+            }
+          }
         }
       })
       .catch(() => {
@@ -782,6 +793,15 @@ function EarningPayApp() {
                   : lang === 'bn'
                   ? 'ইউজার পুনরায় সক্রিয় করা হয়েছে।'
                   : 'User activated.'
+              );
+            }}
+            onVerifyUserEmail={async (targetUid) => {
+              await adminVerifyUserEmail(targetUid);
+              await loadAdminBootstrap();
+              showToast(
+                lang === 'bn'
+                  ? 'ইউজারের ইমেইল ভেরিফাই সম্পন্ন হয়েছে।'
+                  : 'User email verified successfully.'
               );
             }}
             onSavePackage={async (pkg) => {
