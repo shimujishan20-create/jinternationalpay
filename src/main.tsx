@@ -1,5 +1,4 @@
 import { createRoot } from 'react-dom/client';
-import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
 
@@ -9,11 +8,13 @@ window.addEventListener('beforeinstallprompt', (e) => {
   window.__IEP_DEFERRED_INSTALL__ = e as Window['__IEP_DEFERRED_INSTALL__'];
 });
 
-// Register auto-updating PWA service worker cleanly (no crash in restricted WebViews)
-try {
-  registerSW({ immediate: true });
-} catch {
-  // Ignore when service workers are unsupported in restricted environments
+// Register native PWA service worker cleanly (no crash in restricted WebViews)
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {
+      // Ignore when service workers are unsupported in restricted environments
+    });
+  });
 }
 
 createRoot(document.getElementById('root')!).render(<App />);
