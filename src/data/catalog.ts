@@ -1,7 +1,6 @@
 import type { BuyNetwork, OrderRangeKey, PaymentProvider, UsdtOffer } from '../types';
 
 export const ORDER_RANGES: { key: OrderRangeKey; label: string }[] = [
-  { key: '1-9', label: '1 - 9' },
   { key: '10-49', label: '10 - 49' },
   { key: '50-99', label: '50 - 99' },
   { key: '100-249', label: '100 - 249' },
@@ -47,40 +46,6 @@ export const CHANNEL_HINTS: Record<PaymentProvider, { hintBn: string; hintEn: st
 };
 
 export const USDT_OFFERS: UsdtOffer[] = [
-  // USDT Task: 1 - 9 (matches screenshot 1: 7.00 USDT @ 3.00% and 9.00 USDT @ 7.82% first!)
-  {
-    id: 'task_7',
-    category: 'usdt_task',
-    rangeKey: '1-9',
-    provider: 'Binance',
-    amount: 7.0,
-    profit: 0.21,
-    rewardRate: 3.0,
-    settlementMins: 15,
-    verifiedMerchant: 'Binance',
-  },
-  {
-    id: 'task_9',
-    category: 'usdt_task',
-    rangeKey: '1-9',
-    provider: 'Binance',
-    amount: 9.0,
-    profit: 0.7,
-    rewardRate: 7.82,
-    settlementMins: 15,
-    verifiedMerchant: 'Binance',
-  },
-  {
-    id: 'task_5',
-    category: 'usdt_task',
-    rangeKey: '1-9',
-    provider: 'Binance',
-    amount: 5.0,
-    profit: 0.22,
-    rewardRate: 4.4,
-    settlementMins: 15,
-    verifiedMerchant: 'Binance',
-  },
   // USDT Task: 10 - 49
   {
     id: 'task_15',
@@ -185,28 +150,6 @@ export const USDT_OFFERS: UsdtOffer[] = [
     verifiedMerchant: 'Bybit',
   },
   // Direct USDT tab offers
-  {
-    id: 'usdt_5',
-    category: 'usdt',
-    rangeKey: '1-9',
-    provider: 'Binance',
-    amount: 5.0,
-    profit: 0.1,
-    rewardRate: 2.0,
-    settlementMins: 15,
-    verifiedMerchant: 'Binance Direct',
-  },
-  {
-    id: 'usdt_8',
-    category: 'usdt',
-    rangeKey: '1-9',
-    provider: 'OKX',
-    amount: 8.0,
-    profit: 0.2,
-    rewardRate: 2.5,
-    settlementMins: 15,
-    verifiedMerchant: 'OKX Direct',
-  },
   {
     id: 'usdt_25',
     category: 'usdt',
